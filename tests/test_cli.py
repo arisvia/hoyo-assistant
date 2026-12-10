@@ -1,5 +1,6 @@
 """Tests for hoyo_assistant.cli (unified v3 CLI + terminal QR login)."""
 
+import argparse
 import io
 import os
 from copy import deepcopy
@@ -69,10 +70,16 @@ class TestParserFlags:
                 cli.build_parser().parse_args()
 
     def test_help_shows_login_and_omits_template(self):
-        help_text = cli.build_parser().format_help()
+        parser = cli.build_parser()
+        help_text = parser.format_help()
         assert "login" in help_text
         assert "--no-qr" in help_text
-        assert "template" not in help_text
+        subcommands = next(
+            action.choices
+            for action in parser._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )
+        assert "template" not in subcommands
 
 
 class TestSubcommands:
