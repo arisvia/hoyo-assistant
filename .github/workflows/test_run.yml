@@ -9,6 +9,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     environment: build
+    env:
+      # Presence of GIST_TOKEN is what enables the optional gist write-back step.
+      GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
     steps:
       - name: 🔍 Checkout
         uses: actions/checkout@v7
@@ -30,8 +33,26 @@ jobs:
         run: pytest -v --cov=hoyo_assistant --cov-report=term-missing
 
       - name: 🚀 Run task with secrets
+        id: run_task
+        continue-on-error: true
         env:
           HOYO_ASSISTANT_LANGUAGE: zh_CN
         run: |
-          curl ${{ secrets.CONFIG }} -o config.yaml
+          curl --fail --silent --show-error "${{ secrets.CONFIG }}" -o config.yaml
           hoyo-cli
+
+      # Opt-in: only runs when GIST_TOKEN is configured. Refreshed cookies are otherwise
+      # left in the ephemeral workspace; persist them by running hoyo-cli locally and
+      # uploading config.yaml yourself.
+      - name: 💾 Persist refreshed cookies to gist
+        if: ${{ always() && hashFiles('config.yaml') != '' && env.GIST_TOKEN != '' }}
+        continue-on-error: true
+        env:
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+          GIST_ID: ${{ vars.GIST_ID }}
+          GIST_FILE: ${{ vars.GIST_FILE }}
+        run: python .github/scripts/persist_config_gist.py
+
+      - name: ❌ Fail if task run failed
+        if: steps.run_task.outcome != 'success'
+        run: exit 1
