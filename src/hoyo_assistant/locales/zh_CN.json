@@ -171,6 +171,7 @@
     "forum_synced": "已同步新社区版块：{forum}（ID：{gid}）",
     "get_tasks": "正在获取任务列表",
     "get_tasks_fail": "获取任务列表失败，你的 cookie 可能已过期，请重新设置 cookie",
+    "get_tasks_degraded": "获取任务列表失败（{error}），本次跳过米游币统计，继续尝试社区签到",
     "coins_today": "今天可以获得 {coins} 个米游币",
     "coins_new_day": "新的一天，今天可以获得 {coins} 个米游币",
     "coins_remain": "似乎还有任务没完成，今天还能获得 {coins} 个米游币",
@@ -181,7 +182,8 @@
     "sign_cookie_expired": "签到失败，你的 cookie 可能已过期，请重新设置 cookie",
     "sign_unknown_error": "未知错误：{error}",
     "summary_done": "今天已经全部完成了！一共获得 {got} 个米游币，目前有 {total} 个米游币",
-    "summary_remain": "今天已经获得 {got} 个米游币，还能获得 {can_get} 个米游币，目前有 {total} 个米游币"
+    "summary_remain": "今天已经获得 {got} 个米游币，还能获得 {can_get} 个米游币，目前有 {total} 个米游币",
+    "summary_degraded": "任务列表获取失败，米游币数量未知，已尝试社区签到"
   },
   "games": {
     "names": {

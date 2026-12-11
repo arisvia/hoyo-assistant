@@ -3,6 +3,8 @@ import json
 import random
 from typing import Any, cast
 
+import aiohttp
+
 from ...core import StokenError, http, log, login, setting, t, tools
 from ...core.constants import (
     API_BBS_GAME_LIST,
@@ -115,6 +117,7 @@ class Mihoyobbs:
         self._sign_error = False
         self._sign_captcha = False
         self._sign_captcha_all = False
+        self._tasks_error = False
 
     async def sync_unknown_forums(self) -> None:
         """Resolve forum IDs not in the built-in table via the live MiYoUShe game list."""
@@ -132,7 +135,29 @@ class Mihoyobbs:
 
     async def init(self) -> None:
         await self.sync_unknown_forums()
-        await self.get_tasks_list()
+        await self._safe_get_tasks_list()
+
+    async def _safe_get_tasks_list(self) -> bool:
+        """Fetch the task list, degrading to ``False`` on transient failures.
+
+        The task list only decides whether community check-in is still pending, so a
+        timeout or server error here must not abort the whole community task: check-in
+        uses an independent endpoint and is still worth attempting.
+        """
+        try:
+            await self.get_tasks_list()
+        except (TimeoutError, aiohttp.ClientError) as e:
+            self._tasks_error = True
+            log.warning(t("mihoyobbs.get_tasks_degraded", error=type(e).__name__))
+            return False
+        except StokenError:
+            # Credentials are unusable; the caller decides whether to re-login.
+            raise
+        except Exception as e:
+            self._tasks_error = True
+            log.warning(t("mihoyobbs.get_tasks_degraded", error=type(e).__name__))
+            return False
+        return True
 
     async def get_tasks_list(self, update: bool = False) -> None:
         log.info(t("mihoyobbs.get_tasks"))
@@ -260,29 +285,38 @@ class Mihoyobbs:
             log.info(summary)
             return TaskReport(return_data + summary, had_error=False, had_success=True)
 
+        # Without a task list the coin counters stay at 0; check-in still needs one pass.
+        coins_pending = self.today_get_coins != 0 or self._tasks_error
         i = 0
-        while self.bbs_list and self.today_get_coins != 0 and i < 2:
+        while self.bbs_list and coins_pending and i < 2:
             if i > 0:
                 await wait()
             if self.bbs_config["enable"]:
                 await self.signing()
             if self._sign_captcha_all:
                 break
-            await self.get_tasks_list()
+            if not await self._safe_get_tasks_list():
+                break
+            coins_pending = self.today_get_coins != 0
             i += 1
 
-        summary = t(
-            "mihoyobbs.summary_remain",
-            got=self.today_have_get_coins,
-            can_get=self.today_get_coins,
-            total=self.have_coins,
-        )
+        if self._tasks_error:
+            summary = t("mihoyobbs.summary_degraded")
+        else:
+            summary = t(
+                "mihoyobbs.summary_remain",
+                got=self.today_have_get_coins,
+                can_get=self.today_get_coins,
+                total=self.have_coins,
+            )
         log.info(summary)
         if not self._sign_captcha_all:
             await wait()
+        # A degraded task list means coin totals are unknown, so report it as a partial
+        # failure instead of claiming success.
         return TaskReport(
             return_data + summary,
-            had_error=self._sign_error,
+            had_error=self._sign_error or self._tasks_error,
             had_success=not self._sign_error,
             had_captcha=self._sign_captcha,
         )

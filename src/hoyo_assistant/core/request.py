@@ -25,6 +25,18 @@ from .constants import (
 )
 
 
+def _describe_error(exc: BaseException) -> str:
+    """Render an exception for logs, keeping the type when ``str(exc)`` is empty.
+
+    ``asyncio.TimeoutError`` and bare ``ConnectionError`` instances stringify to an
+    empty string, which previously produced log lines like ``Request Exception: ``
+    with no way to tell a timeout from anything else.
+    """
+    detail = str(exc).strip()
+    name = type(exc).__name__
+    return f"{name}: {detail}" if detail else name
+
+
 class MockResponse:
     """模拟 aiohttp.ClientResponse 用于缓存返回"""
 
@@ -232,14 +244,16 @@ class HttpClient:
 
                     except Exception as e:
                         response.release()
-                        log.debug(t("system.request_exception", error=str(e)))
+                        log.debug(
+                            t("system.request_exception", error=_describe_error(e))
+                        )
                         raise e
 
         except Exception as e:
             if isinstance(e, aiohttp.ClientError):
                 log.error(t("system.retry_fail", retry=RETRY_TIMES, url=url))
             else:
-                log.error(t("system.request_exception", error=str(e)))
+                log.error(t("system.request_exception", error=_describe_error(e)))
             raise e
 
         # 理论上不会走到这里（AsyncRetrying 至少会尝试一次），但加上让类型检查更安心

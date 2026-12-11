@@ -171,6 +171,7 @@
     "forum_synced": "Synced new community forum: {forum} (ID: {gid})",
     "get_tasks": "Fetching task list...",
     "get_tasks_fail": "Failed to fetch task list. Your cookie may be expired",
+    "get_tasks_degraded": "Failed to fetch task list ({error}); skipping coin stats and still attempting community check-in",
     "coins_today": "You can get {coins} Miyoushe coins today",
     "coins_new_day": "New day! You can get {coins} Miyoushe coins today",
     "coins_remain": "Some tasks incomplete. You can still get {coins} Miyoushe coins today",
@@ -181,7 +182,8 @@
     "sign_cookie_expired": "Check-in failed. Cookie may be expired",
     "sign_unknown_error": "Unknown error: {error}",
     "summary_done": "All done for today! Got {got} coins. Total: {total} coins",
-    "summary_remain": "Got {got} coins today. Can get {can_get} more. Total: {total} coins"
+    "summary_remain": "Got {got} coins today. Can get {can_get} more. Total: {total} coins",
+    "summary_degraded": "Task list unavailable, coin totals unknown; community check-in was attempted"
   },
   "games": {
     "names": {

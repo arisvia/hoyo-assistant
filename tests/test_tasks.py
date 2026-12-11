@@ -558,6 +558,51 @@ class TestMihoyobbs:
                 await bbs.signing()
         mock_clear.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_run_task_degrades_on_task_list_timeout(self, mock_cn_account):
+        """A task-list timeout must not abort community check-in."""
+        http = mock_http(get_side_effect=TimeoutError())
+        http.post.return_value = make_response({"retcode": 0, "message": "OK"})
+        mock_login = MagicMock()
+        mock_login.get_stoken_cookie = MagicMock(return_value="cookie")
+        mock_login.get_web_cookie = MagicMock(return_value="cookie")
+        mock_login.update_cookie_token = AsyncMock(return_value=False)
+        mock_cn_account["bbs"] = {"enable": True, "forums": [2]}
+        with (
+            _patch_bbs(mock_cn_account),
+            patch("hoyo_assistant.tasks.community.miyoushe.login", mock_login),
+            patch("hoyo_assistant.tasks.community.miyoushe.http", http),
+        ):
+            bbs = Mihoyobbs()
+            report = await bbs.run_task()
+        # Check-in was still attempted despite the task list failing.
+        http.post.assert_awaited()
+        assert report.had_error is True
+        assert report.had_success is True
+
+    @pytest.mark.asyncio
+    async def test_run_task_propagates_stoken_error(self, mock_cn_account):
+        """Credential failures still surface so the caller can trigger re-login."""
+        resp = make_response({"message": "err", "retcode": -100, "data": {}})
+        http = mock_http(get_return=resp)
+        mock_login = MagicMock()
+        mock_login.get_stoken_cookie = MagicMock(return_value="cookie")
+        mock_login.get_web_cookie = MagicMock(return_value="cookie")
+        mock_login.update_cookie_token = AsyncMock(return_value=False)
+        mock_cn_account["bbs"]["forums"] = [2]
+        with (
+            _patch_bbs(mock_cn_account),
+            patch("hoyo_assistant.tasks.community.miyoushe.login", mock_login),
+            patch("hoyo_assistant.tasks.community.miyoushe.http", http),
+            patch(
+                "hoyo_assistant.tasks.community.miyoushe.setting.clear_stoken",
+                new=AsyncMock(),
+            ),
+        ):
+            bbs = Mihoyobbs()
+            with pytest.raises(StokenError):
+                await bbs.run_task()
+
 
 # ---------------------------------------------------------------------------
 # CN & OS CloudGames tests
