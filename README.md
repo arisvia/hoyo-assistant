@@ -137,7 +137,7 @@ accounts:
     bbs:
       enable: true
       forums: [2, 5]              # 新游戏版块 ID（如 9=因缘精灵、10=星布谷地）自动同步
-    games: [genshin, honkai_sr, zzz]
+    games: [genshin, honkai_sr, zzz, planet]   # 可选: genshin / honkai_sr / zzz / honkai3rd / tears_of_themis / honkai2 / planet(星布谷地)
     cloud:
       genshin: ""
       zzz: ""
@@ -162,6 +162,39 @@ accounts:
 |------|----------|------------------|------------------|
 | 基础与推送 | `name`、`enable`、`push`、`cookie`、`user_agent`、`cloud` | `device` | `lang` |
 | 社区与游戏 | `games`、`custom_games` | `bbs`、`black_list` | — |
+
+### 风控验证码滑块、补签与状态预检（可选）
+
+- **交互式极验滑块**（`captcha_solver`）：默认 `mode: skip`（遇到 1034 风控立即熔断跳过，适合定时任务/服务器）。在本机交互终端运行若想自动解社区/游戏 1034，可在 `config.yaml` 顶层加：
+  ```yaml
+  captcha_solver:
+    mode: browser    # 触发风控时自动打开浏览器弹极验滑块，手动滑一下即带 x-rpc-challenge 继续签到
+    timeout: 180     # 等待滑块的秒数上限
+  ```
+  （仅建议本机交互式运行开启；CI/服务器建议保持 `skip` 或依赖失败推送人工介入。）
+- **游戏补签**（`resign`）：国服账号下可设 `resign: true`（默认 `false`），在每日签到后会使用米游社当月免费补签次数尝试补签漏签天数。
+- **只读状态预检**：运行 `hoyo-assistant status`（可加 `-a 国服-1` 过滤账号），只查询各游戏今日签到状态、累计天数、本月漏签天数与社区米游币状态，**不会触发任何签到动作**。
+- **凭据失效告警**：当账号因 `stoken` / `cookie` 失效导致任务失败时，除常规执行报告外会额外单独发送一条高优先级告警推送。
+
+### 兑换码、远程二维码推送与内置定时守护
+
+- **兑换码（`redeem_codes` / `redeem_os`）**
+  - 国服兑换码按米哈游官方策略只能在游戏内兑换：在顶层或账号下配置 `redeem_codes: ["XXX", "YYY"]` 后，每次运行会在报告末尾附上「国服兑换码提示」方便复制进游戏。
+  - 国际服支持自动抓取社区公开兑换码源（`db.hashblen.com`，可通过顶层 `redeem_os_fetch_public: false` 关闭）并调用官方网页接口兑换：设置顶层或国际服账号 `redeem_os: true` 开启（默认 `false`）。若国际服 cookie 缺少官网账号会话导致网页接口返回未登录，报告会自动给出对应游戏的一键兑换链接与可用码。
+- **扫码登录二维码推送到 Telegram**：执行 `hoyo-assistant login` 或自动触发扫码登录时，如果配置了 Telegram 推送目标，除了终端显示 ASCII 二维码外，还会**自动向 Telegram 发送一张清晰的二维码 PNG 图片**（走 `sendPhoto`），手机上直接用米游社 App 扫一扫即可登录。
+- **内置定时守护 `daemon`**（适合 NAS、长期开机的小主机/VPS，无需配置系统 crontab）：
+  ```bash
+  # 默认每 24 小时执行一轮（启动时立即先跑一轮）
+  hoyo-assistant daemon -c config.yaml
+
+  # 固定间隔（秒）或 5 段 cron 表达式
+  hoyo-assistant daemon -c config.yaml --interval 43200
+  hoyo-assistant daemon -c config.yaml --cron "30 8 * * *"
+
+  # 只定时跑指定账号，且启动时不立即执行首轮
+  hoyo-assistant daemon -c config.yaml --cron "30 8 * * *" -a 国服-1 --no-run-now
+  ```
+  支持 Ctrl+C 优雅退出；定时任务每轮会自动重读配置文件，因此守护进程运行期间修改 `config.yaml` 下一轮即可生效。
 
 ### 环境变量
 

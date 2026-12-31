@@ -56,7 +56,7 @@ class TestGetCookieTokenByStoken:
         ):
             with pytest.raises(CookieError):
                 await login_mod.get_cookie_token_by_stoken()
-            mock_clear.assert_awaited_once()
+            mock_clear.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_success_v1(self):

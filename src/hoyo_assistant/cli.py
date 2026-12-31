@@ -510,6 +510,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers.add_parser("list", parents=[common_parent], help=t("cli.parser.list"))
+
+    status_parser = subparsers.add_parser(
+        "status", parents=[common_parent], help=t("cli.parser.status")
+    )
+    status_parser.add_argument(
+        "-a",
+        "--account",
+        dest="status_accounts",
+        nargs="+",
+        help=t("cli.parser.status_account"),
+    )
+
+    daemon_parser = subparsers.add_parser(
+        "daemon", parents=[common_parent], help=t("cli.parser.daemon")
+    )
+    daemon_parser.add_argument(
+        "--interval",
+        type=int,
+        default=None,
+        help=t("cli.parser.daemon_interval"),
+    )
+    daemon_parser.add_argument(
+        "--cron",
+        type=str,
+        default=None,
+        help=t("cli.parser.daemon_cron"),
+    )
+    daemon_parser.add_argument(
+        "--no-run-now",
+        action="store_true",
+        help=t("cli.parser.daemon_no_run_now"),
+    )
+    daemon_parser.add_argument(
+        "-a", "--account", dest="accounts", nargs="+", help=t("cli.parser.account")
+    )
     return parser
 
 
@@ -519,9 +554,13 @@ def main() -> None:
 
     if args.command is not None and getattr(args, "no_qr", False):
         parser.error(t("cli.parser.no_qr_run_only"))
-    if args.command in ("check", "format", "server", "list") and getattr(
-        args, "accounts", None
-    ):
+    if args.command in (
+        "check",
+        "format",
+        "server",
+        "list",
+        "status",
+    ) and getattr(args, "accounts", None):
         parser.error(t("cli.parser.account_invalid_subcommand", cmd=args.command))
     if (
         args.command == "login"
@@ -589,7 +628,7 @@ def main() -> None:
                 style="green",
             )
 
-    if args.command not in ("check", "format", "login", "list"):
+    if args.command not in ("check", "format", "login", "list", "daemon"):
         try:
             setting.reload_config(config_file=config_path, overrides={})
         except ValueError as e:
@@ -638,6 +677,55 @@ def main() -> None:
             cli_print(t("cli.task.config_error", error=e), style="red")
             sys.exit(1)
         list_accounts_command(list_path)
+    elif args.command == "status":
+        cli_print(t("cli.task.status_start"), style="green")
+        from . import status_cmd
+
+        entries = asyncio.run(
+            status_cmd.collect_status(
+                account_filter=getattr(args, "status_accounts", None)
+            )
+        )
+        lines: list[str] = []
+        for entry in entries:
+            header = f"【{entry['name']}】({entry['region']}){' [禁用]' if not entry['enabled'] else ''}"
+            lines.append(header)
+            if entry.get("bbs"):
+                lines.append(f"  社区: {entry['bbs']}")
+            for val in (entry.get("games") or {}).values():
+                lines.append(f"  {val}")
+            for err in entry.get("errors") or []:
+                lines.append(f"  ! {err}")
+            lines.append("")
+        if not entries:
+            lines.append("未找到匹配的账号")
+        cli_panel(
+            "\n".join(lines).rstrip(),
+            title=t("cli.task.status_title"),
+            border_style="cyan",
+        )
+    elif args.command == "daemon":
+        from . import daemon as daemon_mod
+
+        interval_arg = getattr(args, "interval", None)
+        cron_arg = getattr(args, "cron", None)
+        if interval_arg is None and cron_arg is None:
+            interval_arg = 86400  # default: once every 24 hours
+        try:
+            asyncio.run(
+                daemon_mod.run_daemon(
+                    config_path=config_path,
+                    interval=interval_arg,
+                    cron=cron_arg,
+                    run_now=not getattr(args, "no_run_now", False),
+                    account_filter=getattr(args, "accounts", None),
+                )
+            )
+        except KeyboardInterrupt:
+            cli_print(t("daemon.stopped"), style="yellow")
+        except ValueError as e:
+            cli_print(t("cli.task.config_error", error=e), style="red")
+            sys.exit(1)
     elif is_server_command:
         try:
             cli_print(t("cli.task.server_start"), style="green")

@@ -60,7 +60,9 @@
       "server_scheduler_started": "Scheduler started. Interval: {interval}s",
       "server_scheduler_running": "Starting scheduled task...",
       "server_scheduler_next": "Task finished. Next run time: {next_run}",
-      "server_scheduler_stopped": "Scheduler stopped"
+      "server_scheduler_stopped": "Scheduler stopped",
+      "status_start": "Querying account status (read-only)...",
+      "status_title": "Status Pre-check"
     },
     "parser": {
       "description": "HoYoLAB / MiYoUShe Daily Automation Assistant (zero-template setup & CN terminal QR login)",
@@ -87,7 +89,13 @@
       "check_effective": "Print effective runtime config with secrets redacted",
       "format": "Prune redundant cookies and format config file",
       "format_no_backup": "Don't create a .bak backup before formatting",
-      "list": "List configured accounts overview (credential status and tasks, secrets redacted)"
+      "list": "List configured accounts overview (credential status and tasks, secrets redacted)",
+      "status": "Read-only query of sign-in & cookie status (no sign-in triggered)",
+      "status_account": "Query only specified accounts",
+      "daemon": "Built-in scheduler daemon mode",
+      "daemon_interval": "Fixed interval in seconds (default 86400)",
+      "daemon_cron": "5-field cron expression, e.g. '30 8 * * *'",
+      "daemon_no_run_now": "Do not run immediately on startup"
     }
   },
   "qr": {
@@ -106,7 +114,9 @@
     "auto_trigger_account": "Account '{name}' credentials are missing or invalid; offering {timeout}s interactive QR renewal...",
     "auto_trigger_cloud": "Account '{name}' Cloud Genshin token expired; offering {timeout}s interactive QR renewal...",
     "auto_trigger_first_run": "No accounts configured yet; offering {timeout}s interactive QR onboarding for first CN account...",
-    "auto_skip_timeout": "No QR confirmation within {timeout}s; skipping automatically"
+    "auto_skip_timeout": "No QR confirmation within {timeout}s; skipping automatically",
+    "telegram_caption": "hoyo-assistant login QR (scan with MiYoUShe App)",
+    "telegram_pushed": "Login QR image pushed to Telegram."
   },
   "runner": {
     "no_accounts": "No enabled accounts found in config. Please check `accounts` in config.yaml!",
@@ -115,7 +125,8 @@
     "executing": "Running account: {name} ({region})...",
     "exec_failed": "Execution failed for account {name}: {error}",
     "exec_done": "Account {name} completed",
-    "summary": "Execution finished. Total: {total}.\nSuccess: {ok}\nPartial: {partial}\nFailed: {error}\nCaptcha: {captcha}\n\nPartial failure accounts: {partial_list}\nFailed accounts: {error_list}\nCaptcha triggered accounts: {captcha_list}"
+    "summary": "Execution finished. Total: {total}.\nSuccess: {ok}\nPartial: {partial}\nFailed: {error}\nCaptcha: {captcha}\n\nPartial failure accounts: {partial_list}\nFailed accounts: {error_list}\nCaptcha triggered accounts: {captcha_list}",
+    "auth_alert_body": "Account [{name}] credential (cookie/stoken) appears expired, please re-login via QR!\nDetails: {message}"
   },
   "config": {
     "loading": "Loading config from: {path}",
@@ -202,18 +213,19 @@
       "tears_of_themis": "Attorney",
       "genshin": "Traveler",
       "honkai_sr": "Trailblazer",
-      "zzz": "Proxy"
+      "zzz": "Proxy",
+      "planet": "Wayfarer"
     },
     "cn": {
-      "checkin_start": "Checking in for '{name}'...",
-      "checkin_success": "{name} [{uid}] Check-in Success! Reward: {reward}",
-      "checkin_already": "{name} [{uid}] Already checked in today. Reward: {reward}",
-      "checkin_fail": "{name} [{uid}] Check-in Failed! Reason: {reason}",
+      "checkin_start": "Checking in '{game}' (UID: {uid})...",
+      "checkin_success": "'{game}' UID:{uid} Check-in Success! Reward: {reward}",
+      "checkin_already": "'{game}' UID:{uid} Already checked in today. Reward: {reward}",
+      "checkin_fail": "'{game}' UID:{uid} Check-in Failed! Reason: {reason}",
       "captcha": "Captcha triggered! Retrying ({retry}/{max})...",
       "captcha_trigger": "Captcha triggered",
       "no_account": "No {name} account bound",
       "no_account_msg": "No {name} account bound",
-      "first_bind": "{name} [{uid}] First time binding, please check-in manually once",
+      "first_bind": "'{game}' UID:{uid} First time binding, please check-in manually once",
       "blacklisted": "Account {uid} is blacklisted, skipping",
       "getting_rewards": "Getting rewards list for '{name}'...",
       "getting_rewards_retry": "Failed to get rewards list, retrying ({retry})...",
@@ -221,12 +233,13 @@
       "getting_rewards_fail": "Failed to get rewards list",
       "getting_info_fail": "Failed to get account check-in info!",
       "rate_limit": "429 Too Many Requests, sleeping...",
-      "sign_fail_account": "{uid}, Check-in failed",
-      "sign_fail_captcha": "{uid}, Captcha triggered, check-in failed",
-      "sign_success_msg": "{uid} Streak: {days} days, Today's Reward: {reward}",
-      "sign_fail_msg": "Account check-in failed!",
+      "sign_fail_account": "UID:{uid} check-in failed",
+      "sign_fail_captcha": "UID:{uid} triggered captcha, check-in not completed",
+      "sign_success_msg": "UID:{uid} streak {days} days, today's reward: {reward}",
       "unknown_reward": "Unknown Reward",
-      "task_error": "Task error: {error}"
+      "task_error": "Task error: {error}",
+      "resign_ok": "'{game}' UID:{uid} Resign success",
+      "resign_summary": "Resigned {count} missed days"
     },
     "os": {
       "title": "Global Server:",
@@ -301,6 +314,28 @@
     "discord_success": "Push Result: HTTP {status} Success",
     "serverchan3_invalid_key": "Invalid sendkey format",
     "wxpusher_config_err": "WxPusher requires app_token and at least one of uids or topic_ids",
-    "ntfy_config_err": "ntfy requires a non-empty topic"
+    "ntfy_config_err": "ntfy requires a non-empty topic",
+    "qr_photo_sent": "QR image pushed to {target}"
+  },
+  "geetest": {
+    "open_browser": "Geetest verification detected; opened browser for manual slide: {url}",
+    "timeout": "Geetest verification timed out, skipping",
+    "verified": "Geetest verified, resuming sign-in"
+  },
+  "redeem": {
+    "cn_codes_reminder": "CN redeem codes (enter in-game via Settings -> Redeem): {codes}",
+    "section_title": "OS Redeem Codes:",
+    "ok_list": "Redeemed [{codes}]",
+    "used_list": "{count} already used",
+    "invalid_list": "{count} expired/invalid",
+    "captcha_skip": "Some codes hit web captcha, skipped",
+    "manual_hint": "{game} (web session needed for auto-redeem): {codes}, redeem: {url}"
+  },
+  "daemon": {
+    "started": "Daemon scheduler started (interval={interval}, cron={cron}), Ctrl+C to stop",
+    "next_run": "Next run at {time} (in {seconds}s)",
+    "run_start": "Starting scheduled check-in round...",
+    "run_done": "Scheduled round finished, status={code}: {message}",
+    "stopped": "Stop signal received, daemon exited"
   }
 }

@@ -40,7 +40,7 @@ from .setting_schema import (
     DeviceConfig,
     clean_cookie,
 )
-from .tools import format_cookie
+from .tools import format_cookie, parse_cookie
 
 QRScope = Literal["all", "bbs", "cloud"]
 
@@ -167,20 +167,27 @@ async def poll_qr_status(
     last_stat: str | None = None
 
     while True:
-        resp = await http.post(
-            API_QR_QUERY,
-            headers={
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "User-Agent": DESKTOP_BROWSER_UA,
-            },
-            json={
-                "app_id": HK4E_CN_APP_ID,
-                "device": device_id,
-                "ticket": ticket,
-            },
-        )
-        payload = await resp.json()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(t("qr.timeout", timeout=timeout))
+        try:
+            async with asyncio.timeout(remaining):
+                resp = await http.post(
+                    API_QR_QUERY,
+                    headers={
+                        "Accept": "application/json",
+                        "Content-Type": "application/json",
+                        "User-Agent": DESKTOP_BROWSER_UA,
+                    },
+                    json={
+                        "app_id": HK4E_CN_APP_ID,
+                        "device": device_id,
+                        "ticket": ticket,
+                    },
+                )
+                payload = await resp.json()
+        except TimeoutError:
+            raise TimeoutError(t("qr.timeout", timeout=timeout)) from None
         retcode = payload.get("retcode", -1)
         if retcode == RetCode.QR_EXPIRED:
             raise TimeoutError(t("qr.expired"))
@@ -314,6 +321,31 @@ async def exchange_cloud_genshin_token(
     return compute_cloud_genshin_combo_token(open_id, combo_token)
 
 
+def render_qr_png(url: str) -> bytes:
+    """Encode QR URL to PNG bytes using segno's built-in pure-Python PNG writer."""
+    import io
+
+    buf = io.BytesIO()
+    segno.make(url, error="m").save(buf, kind="png", scale=8, border=3)
+    return buf.getvalue()
+
+
+async def push_qr_to_telegram(url: str, caption: str = "") -> bool:
+    """Push QR code image to configured Telegram targets (for headless/remote login)."""
+    from . import push as push_mod
+
+    if not push_mod.is_push_enabled():
+        return False
+    try:
+        png = render_qr_png(url)
+        return await push_mod.send_telegram_photo(
+            png, caption=caption or t("qr.telegram_caption")
+        )
+    except Exception as e:
+        log.warning(f"推送二维码到 Telegram 失败：{e}")
+        return False
+
+
 async def qr_login_cn(
     *,
     scope: QRScope = "all",
@@ -321,6 +353,7 @@ async def qr_login_cn(
     device: dict[str, Any] | None = None,
     printer: Callable[[str], None] | None = None,
     use_ansi: bool | None = None,
+    push_qr: bool = False,
 ) -> QRLoginResult:
     """Display terminal QR code, wait for MiYoUShe App confirmation, and exchange tokens."""
     emit = printer or default_qr_printer
@@ -331,6 +364,8 @@ async def qr_login_cn(
     url, ticket = await fetch_qr_code(device_id)
     emit(t("qr.prompt", timeout=resolved_timeout))
     emit(render_qr_terminal(url, use_ansi=resolved_ansi))
+    if push_qr and await push_qr_to_telegram(url):
+        emit(t("qr.telegram_pushed"))
 
     def _on_status(stat: str) -> None:
         if stat == "Scanned":
@@ -437,9 +472,14 @@ async def upsert_cn_account(
             prev_account = setting._current_account
             setting.set_current_account(account)
             try:
-                account["cookie"] = await login.build_account_cookie(save=False)
+                hydrated = await login.build_account_cookie(save=False)
             finally:
                 setting.set_current_account(prev_account)
+            merged_fields = parse_cookie(hydrated)
+            # Ensure fresh QR credentials win even if hydration partially failed.
+            for k, v in cookie_fields.items():
+                merged_fields[k] = v
+            account["cookie"] = clean_cookie(format_cookie(merged_fields), region="cn")
 
     if scope in ("all", "cloud") and result.cloud_genshin_token:
         cloud = account.get("cloud")

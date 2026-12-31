@@ -153,13 +153,17 @@ def start_interactive_console(cfg: ServerSettings | None = None) -> None:
                         f"[red]{t('cli.task.server_unknown_command', cmd=cmd)}[/red]"
                     )
 
+    except KeyboardInterrupt:
+        pass
     except Exception as e:
         log.error(t("cli.task.server_exec_error", error=str(e)))
+        raise
+    else:
+        sys.exit(0)
     finally:
         cfg.running = False
         cfg.stop_event.set()
-        scheduler_thread.join(timeout=5)
-        sys.exit(0)
+        scheduler_thread.join(timeout=15)
 
 
 def print_help() -> None:

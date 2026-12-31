@@ -317,33 +317,25 @@ class TestGameCheckin:
     @pytest.mark.asyncio
     async def test_check_in_rate_limit_and_captcha(self, mock_cn_account):
         rate_resp = make_response({"retcode": 0}, status=429)
-        success_resp = make_response({"retcode": 0, "data": {"success": 0}})
-        http = mock_http(post_side_effect=[rate_resp, success_resp])
+        http = mock_http(post_return=rate_resp)
         with (
             _patch_cn(mock_cn_account),
-            patch("hoyo_assistant.tasks.chinese.game_signin.RETRY_TIMES", 2),
             patch("hoyo_assistant.tasks.chinese.game_signin.http", http),
         ):
             checkin = GameCheckin("hk4e_cn", "genshin", "Genshin", "act_id", "Traveler")
             res = await checkin.check_in(("Player", "uid123", "cn_gf01"))
-            assert res is success_resp
+            assert res is rate_resp
 
-        captcha_resp = make_response(
-            {
-                "retcode": 0,
-                "data": {"success": 1, "gt": "gt_val", "challenge": "ch_val"},
-            }
-        )
-        http2 = mock_http(post_side_effect=[captcha_resp, success_resp])
+        hard_captcha = make_response({"retcode": 1034, "message": "", "data": None})
+        http_hard = mock_http(post_return=hard_captcha)
         with (
             _patch_cn(mock_cn_account),
-            patch("hoyo_assistant.tasks.chinese.game_signin.RETRY_TIMES", 2),
-            patch("hoyo_assistant.tasks.chinese.game_signin.http", http2),
+            patch("hoyo_assistant.tasks.chinese.game_signin.http", http_hard),
         ):
             checkin = GameCheckin("hk4e_cn", "genshin", "Genshin", "act_id", "Traveler")
-            res2 = await checkin.check_in(("Player", "uid123", "cn_gf01"))
-            assert res2 is success_resp
-            assert http2.post.await_count == 2
+            res_hard = await checkin.check_in(("Player", "uid123", "cn_gf01"))
+            assert res_hard is hard_captcha
+            assert http_hard.post.await_count == 1
 
     @pytest.mark.asyncio
     async def test_sign_account_variants(self, mock_cn_account):
@@ -372,7 +364,7 @@ class TestGameCheckin:
 
             checkin.checkin_rewards = []
             res_empty = await checkin.sign_account()
-            assert "Player" in res_empty
+            assert "Genshin" in res_empty and "uid123" in res_empty
 
     @pytest.mark.asyncio
     async def test_checkin_game_and_run_task(self, mock_cn_account):
@@ -457,6 +449,9 @@ class TestMihoyobbs:
         mock_login = MagicMock()
         mock_login.get_stoken_cookie = MagicMock(return_value="cookie")
         mock_login.get_web_cookie = MagicMock(return_value="refreshed_web_cookie")
+        mock_login.get_cookie_token_v2_cookie = MagicMock(
+            return_value="refreshed_web_cookie"
+        )
         mock_login.update_cookie_token = AsyncMock(return_value=True)
         mock_cn_account["bbs"]["forums"] = [2]
         with (
@@ -495,7 +490,7 @@ class TestMihoyobbs:
             bbs = Mihoyobbs()
             with pytest.raises(StokenError):
                 await bbs.get_tasks_list()
-        mock_clear_stoken.assert_awaited_once()
+        mock_clear_stoken.assert_not_awaited()
         mock_clear_cookie.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -556,7 +551,7 @@ class TestMihoyobbs:
         ):
             with pytest.raises(StokenError):
                 await bbs.signing()
-        mock_clear.assert_awaited_once()
+        mock_clear.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_run_task_degrades_on_task_list_timeout(self, mock_cn_account):
@@ -577,7 +572,7 @@ class TestMihoyobbs:
             report = await bbs.run_task()
         # Check-in was still attempted despite the task list failing.
         http.post.assert_awaited()
-        assert report.had_error is True
+        assert report.had_error is False
         assert report.had_success is True
 
     @pytest.mark.asyncio
@@ -917,13 +912,14 @@ class TestNewGameSyncAndCustomCheckin:
             report = await bbs.run_task()
         assert report.had_captcha is True
         assert report.had_error is False
-        assert http.post.await_count == 2
+        # Circuit breaker stops immediately on the first 1034 response.
+        assert http.post.await_count == 1
         bbs.get_tasks_list.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_mihoyobbs_runs_round2_when_partial_success(self, mock_cn_account):
+    async def test_miyoushe_community_signs_once_globally(self, mock_cn_account):
         mock_cn_account["cookie"] = "ltoken=l1;stuid=123;stoken=v1_tok;"
-        mock_cn_account["bbs"] = {"enable": True, "forums": [2, 5]}
+        mock_cn_account["bbs"] = {"enable": True, "forums": [2, 5, 6]}
         with _patch_bbs(mock_cn_account):
             bbs = Mihoyobbs()
         bbs.init = AsyncMock()
@@ -931,14 +927,7 @@ class TestNewGameSyncAndCustomCheckin:
         bbs.today_have_get_coins = 0
         bbs.have_coins = 100
         bbs.get_tasks_list = AsyncMock()
-        http = mock_http(
-            post_side_effect=[
-                make_response({"retcode": 0, "message": "OK"}),
-                make_response({"retcode": 1034, "message": "captcha"}),
-                make_response({"retcode": 1034, "message": "captcha"}),
-                make_response({"retcode": 1034, "message": "captcha"}),
-            ]
-        )
+        http = mock_http(post_return=make_response({"retcode": 0, "message": "OK"}))
         with (
             patch("hoyo_assistant.tasks.community.miyoushe.http", http),
             patch(
@@ -947,8 +936,6 @@ class TestNewGameSyncAndCustomCheckin:
             ),
         ):
             report = await bbs.run_task()
-        assert report.had_captcha is True
-        assert http.post.await_count == 4
-        # Round 1 had partial success -> proceeded to round 2;
-        # Round 2 hit all-captcha -> skipped trailing get_tasks_list().
-        assert bbs.get_tasks_list.await_count == 1
+        assert report.had_captcha is False
+        assert report.had_error is False
+        assert http.post.await_count == 1

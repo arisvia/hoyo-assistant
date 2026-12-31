@@ -60,7 +60,9 @@
       "server_scheduler_started": "调度器已启动。间隔：{interval} 秒",
       "server_scheduler_running": "开始执行计划任务...",
       "server_scheduler_next": "本次任务结束，下次执行时间：{next_run}",
-      "server_scheduler_stopped": "调度器已停止"
+      "server_scheduler_stopped": "调度器已停止",
+      "status_start": "正在查询账号签到状态（只读，不会执行签到）...",
+      "status_title": "签到状态预检"
     },
     "parser": {
       "description": "HoYoLAB / 米游社每日任务自动化助手（零模板开箱即用，支持国服终端扫码登录）",
@@ -87,7 +89,13 @@
       "check_effective": "输出当前生效配置（敏感字段脱敏）",
       "format": "自动清理冗余 Cookie 并格式化配置文件",
       "format_no_backup": "格式化前不创建 .bak 备份",
-      "list": "列出配置中的账号概览（凭据状态与任务摘要，敏感信息已脱敏）"
+      "list": "列出配置中的账号概览（凭据状态与任务摘要，敏感信息已脱敏）",
+      "status": "只读查询各账号签到与 Cookie 状态（不触发签到）",
+      "status_account": "仅查询指定账号",
+      "daemon": "内置定时调度模式（持续后台运行并按间隔/cron 自动执行签到）",
+      "daemon_interval": "固定执行间隔（秒），例如 86400 表示每 24 小时（默认）",
+      "daemon_cron": "5 段 cron 表达式，例如 \"30 8 * * *\" 表示每天 08:30",
+      "daemon_no_run_now": "启动时不立即执行首轮，先等待下一次定时时间"
     }
   },
   "qr": {
@@ -106,7 +114,9 @@
     "auto_trigger_account": "账号「{name}」凭据缺失或已失效，启动 {timeout} 秒交互式扫码续期...",
     "auto_trigger_cloud": "账号「{name}」云原神 Token 已失效，启动 {timeout} 秒交互式扫码更新...",
     "auto_trigger_first_run": "当前配置暂无账号，启动 {timeout} 秒扫码初始化首个国服账号...",
-    "auto_skip_timeout": "{timeout} 秒内未完成扫码，已自动跳过"
+    "auto_skip_timeout": "{timeout} 秒内未完成扫码，已自动跳过",
+    "telegram_caption": "hoyo-assistant 登录二维码（请用米游社 App 扫码确认）",
+    "telegram_pushed": "登录二维码图片已推送至 Telegram，请在手机扫码。"
   },
   "runner": {
     "no_accounts": "配置中未启用任何账号，请检查 config.yaml 中的 accounts 配置！",
@@ -115,7 +125,8 @@
     "executing": "正在执行账号：{name}（{region}）...",
     "exec_failed": "账号 {name} 执行出错：{error}",
     "exec_done": "账号 {name} 执行完毕",
-    "summary": "任务执行完毕，共执行 {total} 个账号。\n成功：{ok}\n部分失败：{partial}\n失败：{error}\n触发验证码：{captcha}\n\n部分失败账号：{partial_list}\n执行失败账号：{error_list}\n触发验证码账号：{captcha_list}"
+    "summary": "任务执行完毕，共执行 {total} 个账号。\n成功：{ok}\n部分失败：{partial}\n失败：{error}\n触发验证码：{captcha}\n\n部分失败账号：{partial_list}\n执行失败账号：{error_list}\n触发验证码账号：{captcha_list}",
+    "auth_alert_body": "账号【{name}】凭据（Cookie/stoken）疑似失效，请及时扫码更新！\n详情：{message}"
   },
   "config": {
     "loading": "加载配置文件：{path}",
@@ -202,18 +213,19 @@
       "tears_of_themis": "律师",
       "genshin": "旅行者",
       "honkai_sr": "开拓者",
-      "zzz": "绳匠"
+      "zzz": "绳匠",
+      "planet": "种星人"
     },
     "cn": {
-      "checkin_start": "正在进行「{name}」签到...",
-      "checkin_success": "{name}「{uid}」签到成功，获得：{reward}",
-      "checkin_already": "{name}「{uid}」今天已经签到过了，获得：{reward}",
-      "checkin_fail": "{name}「{uid}」签到失败：{reason}",
+      "checkin_start": "正在进行「{game}」签到（UID: {uid}）...",
+      "checkin_success": "「{game}」UID:{uid} 签到成功，获得：{reward}",
+      "checkin_already": "「{game}」UID:{uid} 今天已经签到过了，获得：{reward}",
+      "checkin_fail": "「{game}」UID:{uid} 签到失败：{reason}",
       "captcha": "触发验证码，即将进行第 {retry} 次重试，最多 {max} 次",
       "captcha_trigger": "触发验证码",
       "no_account": "账号没有绑定任何{name}账号！",
       "no_account_msg": "并没有绑定任何{name}账号",
-      "first_bind": "{name}「{uid}」是第一次绑定米游社，请手动签到一次",
+      "first_bind": "「{game}」UID:{uid} 是第一次绑定米游社，请手动签到一次",
       "blacklisted": "账号 {uid} 在黑名单中，跳过",
       "getting_rewards": "正在获取「{name}」奖励列表...",
       "getting_rewards_retry": "获取签到奖励列表失败，重试次数：{retry}",
@@ -221,12 +233,13 @@
       "getting_rewards_fail": "获取签到奖励列表失败",
       "getting_info_fail": "获取账号签到信息失败！",
       "rate_limit": "429 Too Many Requests，即将进入下一次请求",
-      "sign_fail_account": "{uid}，本次签到失败",
-      "sign_fail_captcha": "{uid}，触发验证码，本次签到失败",
-      "sign_success_msg": "{uid}已连续签到 {days} 天，今天获得的奖励是：{reward}",
-      "sign_fail_msg": "账号签到失败！",
+      "sign_fail_account": "UID:{uid} 本次签到失败",
+      "sign_fail_captcha": "UID:{uid} 触发验证码，本次签到未完成",
+      "sign_success_msg": "UID:{uid} 已连续签到 {days} 天，今天获得的奖励是：{reward}",
       "unknown_reward": "未知奖励",
-      "task_error": "任务执行出错：{error}"
+      "task_error": "任务执行出错：{error}",
+      "resign_ok": "「{game}」UID:{uid} 补签成功",
+      "resign_summary": "补签成功 {count} 天"
     },
     "os": {
       "title": "国际服：",
@@ -301,6 +314,28 @@
     "discord_success": "推送结果：HTTP {status} Success",
     "serverchan3_invalid_key": "无效的 sendkey 格式",
     "wxpusher_config_err": "WxPusher 推送需要配置 app_token 以及 uids 或 topic_ids 中的至少一项",
-    "ntfy_config_err": "ntfy 推送需要配置非空的 topic"
+    "ntfy_config_err": "ntfy 推送需要配置非空的 topic",
+    "qr_photo_sent": "二维码图片已推送至 {target}"
+  },
+  "geetest": {
+    "open_browser": "检测到极验人机验证，已在浏览器打开滑块页面，请手动完成：{url}",
+    "timeout": "人机验证等待超时，本次跳过",
+    "verified": "极验验证通过，继续执行签到"
+  },
+  "redeem": {
+    "cn_codes_reminder": "国服兑换码提示（请在游戏内「设置 → 兑换码」输入）：{codes}",
+    "section_title": "国际服兑换码：",
+    "ok_list": "成功兑换 [{codes}]",
+    "used_list": "已兑换过 {count} 个",
+    "invalid_list": "已过期/无效 {count} 个",
+    "captcha_skip": "部分触发官网人机验证已跳过",
+    "manual_hint": "{game}（自动兑换需官网账号会话）：{codes}，一键兑换：{url}"
+  },
+  "daemon": {
+    "started": "定时守护模式已启动（interval={interval}, cron={cron}），Ctrl+C 停止",
+    "next_run": "下次执行时间：{time}（约 {seconds} 秒后）",
+    "run_start": "开始执行本轮定时签到任务...",
+    "run_done": "本轮定时签到结束，状态码={code}：{message}",
+    "stopped": "收到停止信号，定时守护已退出"
   }
 }

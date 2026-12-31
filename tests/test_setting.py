@@ -95,7 +95,14 @@ class TestReloadConfig:
     def test_reload_with_no_file_uses_defaults(self, clean_setting, monkeypatch):
         monkeypatch.setattr(clean_setting, "_find_default_config_file", lambda: None)
         clean_setting.reload_config(config_file=None, use_env=False)
-        assert set(clean_setting.config) == {"enable", "push", "accounts"}
+        assert set(clean_setting.config) == {
+            "enable",
+            "push",
+            "captcha_solver",
+            "redeem_codes",
+            "redeem_os",
+            "accounts",
+        }
         assert clean_setting.config["enable"] is True
         assert clean_setting.config["accounts"] == []
 
@@ -524,7 +531,14 @@ class TestEnvOverrides:
 
 class TestDefaultConfig:
     def test_default_config_has_v3_keys(self):
-        assert set(setting.DEFAULT_CONFIG) == {"enable", "push", "accounts"}
+        assert set(setting.DEFAULT_CONFIG) == {
+            "enable",
+            "push",
+            "captcha_solver",
+            "redeem_codes",
+            "redeem_os",
+            "accounts",
+        }
         for legacy in ("cn", "os", "client", "account", "mihoyobbs", "games"):
             assert legacy not in setting.DEFAULT_CONFIG
 
