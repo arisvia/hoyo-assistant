@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hoyo-assistant"
-version = "1.0.0"
+version = "1.1.0"
 description = "Your personal HoYoLAB/MiYoUShe daily task automation assistant"
 readme = "README.md"
 license = "MIT"
