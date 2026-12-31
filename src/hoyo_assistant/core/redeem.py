@@ -140,14 +140,14 @@ CN_OFFICIAL_UIDS: dict[str, str] = {
 CN_LIVE_GIDS: dict[str, int] = {"genshin": 2, "honkai_sr": 6, "zzz": 8}
 
 
-async def fetch_cn_codes() -> dict[str, list[dict[str, str]]]:
+async def fetch_cn_codes() -> dict[str, list[dict[str, Any]]]:
     """Fetch *China server (CN)* valid codes for genshin / honkai_sr / zzz.
 
     Sources:
       1. BetterGI public repo (CN-labelled entries with future ``valid`` dates, supports CN phrase codes).
       2. Official MiyouShe miyolive live-stream code API (current live act_id per game).
     """
-    result: dict[str, list[dict[str, str]]] = {k: [] for k in CN_OFFICIAL_UIDS}
+    result: dict[str, list[dict[str, Any]]] = {k: [] for k in CN_OFFICIAL_UIDS}
     seen: dict[str, set[str]] = {k: set() for k in CN_OFFICIAL_UIDS}
 
     # 1) BetterGI CN feed (originally Genshin CN codes; CN/global separated by title prefix)
@@ -171,7 +171,9 @@ async def fetch_cn_codes() -> dict[str, list[dict[str, str]]]:
             for code in normalize_codes(item.get("codes")):
                 if code not in seen["genshin"]:
                     seen["genshin"].add(code)
-                    result["genshin"].append({"code": code, "rewards": reward_raw})
+                    result["genshin"].append(
+                        {"code": code, "rewards": reward_raw, "ephemeral": True}
+                    )
 
     # 2) Official MiyouShe live stream codes (CN region) for each CN game
     import re
@@ -242,15 +244,17 @@ async def fetch_cn_codes() -> dict[str, list[dict[str, str]]]:
                             .replace("\n", " ")
                             .strip()
                         )
-                        result[gkey].append({"code": code, "rewards": clean_reward})
+                        result[gkey].append(
+                            {"code": code, "rewards": clean_reward, "ephemeral": True}
+                        )
             break  # Only use the newest valid live activity
 
     return {k: v[:12] for k, v in result.items()}
 
 
-async def fetch_verified_codes() -> dict[str, list[dict[str, str]]]:
+async def fetch_verified_codes() -> dict[str, list[dict[str, Any]]]:
     """Fetch verified *international (OS)* codes from primary + fallback sources."""
-    result: dict[str, list[dict[str, str]]] = {k: [] for k in GAME_TO_SERIA_KEY}
+    result: dict[str, list[dict[str, Any]]] = {k: [] for k in GAME_TO_SERIA_KEY}
     seen_per_game: dict[str, set[str]] = {k: set() for k in GAME_TO_SERIA_KEY}
 
     for game_key, seria_key in GAME_TO_SERIA_KEY.items():
@@ -287,10 +291,10 @@ async def fetch_verified_codes() -> dict[str, list[dict[str, str]]]:
 
 
 def find_new_codes(
-    fetched: dict[str, list[dict[str, str]]],
+    fetched: dict[str, list[dict[str, Any]]],
     state: dict[str, Any],
     scope: str,
-) -> dict[str, list[dict[str, str]]]:
+) -> dict[str, list[dict[str, Any]]]:
     """Filter ``fetched`` to codes never seen before within ``scope`` (``cn`` or ``os``).
 
     On the very first run of a scope, establishes a baseline without returning codes
@@ -300,16 +304,18 @@ def find_new_codes(
     scope_map = state.setdefault("scopes", {}).setdefault(scope, {})
     seen = scope_map.setdefault("seen", {})
     is_first_baseline = not seen
-    fresh: dict[str, list[dict[str, str]]] = {}
+    fresh: dict[str, list[dict[str, Any]]] = {}
     for game_key, items in fetched.items():
         for entry in items:
             code = entry["code"]
-            if is_first_baseline:
-                seen[code] = now
+            if code in seen:
                 continue
-            if code not in seen:
-                seen[code] = now
-                fresh.setdefault(game_key, []).append(entry)
+            seen[code] = now
+            # Short-lived live/limited codes expire in 24-72h: surface them even on cold start.
+            # Evergreen codes are baselined silently so users aren't spammed with old codes.
+            if is_first_baseline and not entry.get("ephemeral"):
+                continue
+            fresh.setdefault(game_key, []).append(entry)
     save_state(state)
     return fresh
 

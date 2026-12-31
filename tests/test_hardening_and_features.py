@@ -840,7 +840,7 @@ class TestRedeemQrPushAndDaemon:
         monkeypatch.setenv(redeem.STATE_PATH_ENV, str(tmp_path / "state.json"))
         st = redeem.load_state()
         batch1 = {"genshin": [{"code": "CODEAAA1", "rewards": "原石x100"}]}
-        # First run establishes baseline and does not spam
+        # First run establishes baseline for evergreen codes and does not spam
         assert redeem.find_new_codes(batch1, st, scope="cn") == {}
         assert redeem.find_new_codes(batch1, redeem.load_state(), scope="cn") == {}
         # OS scope has its own independent baseline
@@ -860,6 +860,27 @@ class TestRedeemQrPushAndDaemon:
         assert [x["code"] for x in os_fresh["genshin"]] == ["CODEBBB2"]
         assert redeem.find_new_codes(batch2, redeem.load_state(), scope="os") == {}
         assert redeem.find_new_codes(batch2, redeem.load_state(), scope="cn") == {}
+
+    def test_cold_start_still_pushes_short_lived_live_codes(
+        self, tmp_path, monkeypatch
+    ):
+        from hoyo_assistant.core import redeem
+
+        monkeypatch.setenv(redeem.STATE_PATH_ENV, str(tmp_path / "s.json"))
+        st = redeem.load_state()
+        batch = {
+            "genshin": [
+                {"code": "EVERGREEN1", "rewards": "Mora*20000", "ephemeral": False},
+                {"code": "LIVE48H_CODE", "rewards": "原石*100", "ephemeral": True},
+            ]
+        }
+        fresh = redeem.find_new_codes(batch, st, scope="cn")
+        assert (
+            list(fresh.get("genshin", []))
+            and fresh["genshin"][0]["code"] == "LIVE48H_CODE"
+        )
+        # Subsequent runs dedup the same live code
+        assert redeem.find_new_codes(batch, redeem.load_state(), scope="cn") == {}
 
     @pytest.mark.asyncio
     async def test_fetch_verified_codes_filters_non_ok_and_dedups(self):

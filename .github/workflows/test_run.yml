@@ -32,6 +32,14 @@ jobs:
       - name: 🧪 Run tests
         run: pytest -v --cov=hoyo_assistant --cov-report=term-missing
 
+      - name: ♻️ Restore redeem-code dedup state
+        uses: actions/cache@v4
+        with:
+          path: logs/redeem_state.json
+          key: redeem-state-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            redeem-state-${{ runner.os }}-
+
       - name: 🚀 Run task with secrets
         id: run_task
         continue-on-error: true
@@ -52,6 +60,13 @@ jobs:
           GIST_ID: ${{ vars.GIST_ID }}
           GIST_FILE: ${{ vars.GIST_FILE }}
         run: python .github/scripts/persist_config_gist.py
+
+      - name: 💾 Save redeem-code dedup state
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: logs/redeem_state.json
+          key: redeem-state-${{ runner.os }}-${{ github.run_id }}
 
       - name: ❌ Fail if task run failed
         if: steps.run_task.outcome != 'success'
