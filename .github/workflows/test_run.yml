@@ -33,7 +33,7 @@ jobs:
         run: pytest -v --cov=hoyo_assistant --cov-report=term-missing
 
       - name: ♻️ Restore redeem-code dedup state
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: logs/redeem_state.json
           key: redeem-state-${{ runner.os }}-${{ github.run_id }}
@@ -63,7 +63,7 @@ jobs:
 
       - name: 💾 Save redeem-code dedup state
         if: ${{ always() }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: logs/redeem_state.json
           key: redeem-state-${{ runner.os }}-${{ github.run_id }}
