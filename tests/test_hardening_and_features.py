@@ -435,7 +435,7 @@ def test_planet_game_endpoints_and_headers():
     assert "/event/luna/hyg/" in game.sign_api
     assert game.act_id == "e202611241658231"
     assert game.headers["X-Rpc-Signgame"] == "hyg"
-    assert game.player_name in ("种星人", "Planet Pioneer")
+    assert game.player_name in ("种星人", "Planet Pioneer", "Wayfarer")
 
 
 class TestCookieRefreshAndCaptchaHardening:
@@ -816,8 +816,13 @@ def test_checkin_start_log_uses_game_name_not_nickname():
     finally:
         logger.remove(handler_id)
 
-    start_logs = [m for m in messages if "正在进行" in m and "签到" in m]
-    assert start_logs == ["正在进行「崩坏：星穹铁道」签到（UID: 158365699）...\n"]
+    from hoyo_assistant.core.tools import t
+
+    expected_line = (
+        t("games.cn.checkin_start", game="崩坏：星穹铁道", uid="158365699") + "\n"
+    )
+    start_logs = [m for m in messages if "正在进行" in m or "Checking in" in m]
+    assert start_logs == [expected_line]
 
 
 class TestRedeemQrPushAndDaemon:
