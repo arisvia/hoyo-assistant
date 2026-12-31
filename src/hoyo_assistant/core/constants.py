@@ -29,7 +29,6 @@ DELAY_SIGN_RANGE: Final[tuple[int, int]] = (2, 8)
 DELAY_BBS_RANGE: Final[tuple[int, int]] = (3, 8)
 DELAY_ACCOUNT_RANGE: Final[tuple[int, int]] = (3, 10)
 DELAY_CLOUD_RETRY_RANGE: Final[tuple[int, int]] = (3, 6)
-DELAY_CAPTCHA_RETRY_RANGE: Final[tuple[int, int]] = (6, 15)
 DELAY_REWARD_RETRY_SECONDS: Final[int] = 5
 DELAY_RATE_LIMIT_SECONDS: Final[int] = 10
 
@@ -80,21 +79,30 @@ class RetCode(IntEnum):
 MIHOYOBBS_SALT: Final[str] = "9c7b896d7483e9070b27c55f1959c4d5"
 MIHOYOBBS_SALT_WEB: Final[str] = "4751cb5557bfad5e249e58462c39fb0a"
 MIHOYOBBS_SALT_X6: Final[str] = "t0qEgfub6cvueAPgR5m9aQWWVciEer7v"
+MIHOYOBBS_SALT_K2: Final[str] = "7844220d13c4e77bdbe154d95147d8d6"
 MIHOYOBBS_SALT_PASSPORT: Final[str] = "JwYDpKvLj6MrMqqYU6jTKF17KNO2PXoS"
 
 MIHOYOBBS_APP_ID: Final[str] = "bll8iq97cem8"
 MIHOYOBBS_VERIFY_KEY: Final[str] = MIHOYOBBS_APP_ID
-MIHOYOBBS_VERSION: Final[str] = "2.117.0"
+MIHOYOBBS_VERSION: Final[str] = "2.121.0"
 MIHOYOBBS_PASSPORT_VERSION: Final[str] = "2.44.0"
 
 # Client protocol headers & defaults
 MIHOYOBBS_CLIENT_TYPE: Final[str] = "2"  # 1: ios, 2: android
 MIHOYOBBS_CLIENT_TYPE_WEB: Final[str] = "5"  # 4: pc web, 5: mobile web
 MIHOYOBBS_CHANNEL: Final[str] = "miyousheluodi"
-MIHOYOBBS_SYS_VERSION: Final[str] = "12"
 MIHOYOBBS_X_REQUESTED_WITH: Final[str] = "com.mihoyo.hyperion"
 MIHOYOBBS_ACCEPT_LANGUAGE: Final[str] = "zh-CN,en-US;q=0.8"
-MIHOYOBBS_APP_UA: Final[str] = "okhttp/4.9.3"
+MIHOYOBBS_APP_UA: Final[str] = (
+    f"Mozilla/5.0 (Linux; Android 15) Mobile miHoYoBBS/{MIHOYOBBS_VERSION}"
+)
+MIHOYOBBS_API_SIGN: Final[str] = "https://bbs-api.miyoushe.com"
+API_BBS_CREATE_VERIFICATION: Final[str] = (
+    f"{MIHOYOBBS_API_SIGN}/misc/api/createVerification"
+)
+API_BBS_VERIFY_VERIFICATION: Final[str] = (
+    f"{MIHOYOBBS_API_SIGN}/misc/api/verifyVerification"
+)
 OS_CLOUD_APP_UA: Final[str] = "okhttp/4.10.0"
 DESKTOP_BROWSER_UA: Final[str] = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -223,11 +231,6 @@ API_BBS_SIGN: Final[str] = f"{API_BBS}/apihub/app/api/signIn"
 
 # Game Check-in
 CN_GAME_LANG: Final[str] = "zh-cn"
-API_CN_GAME_CHECKIN_REWARDS: Final[str] = (
-    f"{API_WEB}/event/luna/home?lang={CN_GAME_LANG}"
-)
-API_CN_GAME_IS_SIGN: Final[str] = f"{API_WEB}/event/luna/info?lang={CN_GAME_LANG}"
-API_CN_GAME_SIGN: Final[str] = f"{API_WEB}/event/luna/sign"
 
 # Cloud Games - CN
 API_CLOUD_GENSHIN_SIGN: Final[str] = f"{API_CLOUD_GENSHIN}/hk4e_cg_cn/wallet/wallet/get"
@@ -249,6 +252,10 @@ API_ZZZ_GAME_IS_SIGN: Final[str] = (
     f"{API_ZZZ_WEB}/event/luna/zzz/info?lang={CN_GAME_LANG}"
 )
 API_ZZZ_GAME_SIGN: Final[str] = f"{API_ZZZ_WEB}/event/luna/zzz/sign"
+
+# Xingbugudi (Petit Planet) CN Check-in
+API_PLANET_GAME_BASE: Final[str] = f"{API_WEB}/event/luna/hyg"
+API_PLANET_GAME_IS_SIGN: Final[str] = f"{API_PLANET_GAME_BASE}/info?lang={CN_GAME_LANG}"
 
 # CN Game Signin Referers (Base)
 REF_GENSHIN_SIGN: Final[str] = (
@@ -273,6 +280,7 @@ ACT_ID_CN_TEARS_OF_THEMIS: Final[str] = "e202202251749321"
 ACT_ID_CN_GENSHIN: Final[str] = "e202311201442471"
 ACT_ID_CN_HONKAI_SR: Final[str] = "e202304121516551"
 ACT_ID_CN_ZZZ: Final[str] = "e202406242138391"
+ACT_ID_CN_PLANET: Final[str] = "e202611241658231"
 
 # OS
 ACT_ID_OS_GENSHIN: Final[str] = "e202102251931481"

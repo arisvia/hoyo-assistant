@@ -176,9 +176,15 @@ async def run_task() -> TaskReport:
 
     for config_key, api_base, act_id, name_key in OS_GAMES:
         if config_key in enabled_games:
-            if ret_parts:
-                await asyncio.sleep(random.randint(*DELAY_SIGN_RANGE))
-            part = await hoyo_checkin(api_base, act_id, t(name_key))
+            try:
+                if ret_parts:
+                    await asyncio.sleep(random.randint(*DELAY_SIGN_RANGE))
+                part = await hoyo_checkin(api_base, act_id, t(name_key))
+            except Exception as e:
+                log.warning(t("games.os.task_error", error=e))
+                had_error = True
+                ret_parts.append(f"{t(name_key)}: {t('games.os.task_error', error=e)}")
+                continue
             if part:
                 ret_parts.append(part)
             if getattr(part, "had_error", False):
@@ -189,14 +195,20 @@ async def run_task() -> TaskReport:
     custom_games = os_conf.get("custom_games") or {}
     for game_key, spec in custom_games.items():
         if isinstance(spec, dict) and spec.get("enable", True) and spec.get("act_id"):
-            if ret_parts:
-                await asyncio.sleep(random.randint(*DELAY_SIGN_RANGE))
             api_base = str(spec.get("api_base") or API_OS_ACT_LUNA)
             display_name = str(spec.get("name") or game_key)
             signgame = str(spec.get("signgame") or "") or None
-            part = await hoyo_checkin(
-                api_base, str(spec["act_id"]), display_name, signgame=signgame
-            )
+            try:
+                if ret_parts:
+                    await asyncio.sleep(random.randint(*DELAY_SIGN_RANGE))
+                part = await hoyo_checkin(
+                    api_base, str(spec["act_id"]), display_name, signgame=signgame
+                )
+            except Exception as e:
+                log.warning(t("games.os.task_error", error=e))
+                had_error = True
+                ret_parts.append(f"{display_name}: {t('games.os.task_error', error=e)}")
+                continue
             if part:
                 ret_parts.append(part)
             if getattr(part, "had_error", False):

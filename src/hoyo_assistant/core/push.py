@@ -140,19 +140,43 @@ class PushHandler:
     async def telegram(
         self, status_id: int, push_message: str | None, cfg: dict[str, Any]
     ) -> None:
-        _, _, full_text = self._build_push_payload(status_id, push_message)
+        title, body, _ = self._build_push_payload(status_id, push_message)
         raw_api = str(cfg.get("api_url") or "api.telegram.org").strip().rstrip("/")
         if not raw_api.startswith(("http://", "https://")):
             raw_api = f"https://{raw_api}"
         bot_token = cfg.get("bot_token", "")
         chat_id = str(cfg.get("chat_id", ""))
         url = f"{raw_api}/bot{bot_token}/sendMessage"
-        resp = await self.http.post(
-            url=url, data={"chat_id": chat_id, "text": full_text}
-        )
-        data, raw_text = await self._read_response(resp, "telegram")
-        if data is not None and data.get("ok") is False:
-            raise ValueError(f"telegram error: {data.get('description', raw_text)}")
+        # Telegram caps text at 4096 chars; split on line boundaries with title.
+        limit = 3800
+        prefix_len = len(title) + 1
+        chunks = []
+        cur_lines: list[str] = []
+        cur_len = prefix_len
+        for raw_line in body.splitlines():
+            pieces = [
+                raw_line[i : i + (limit - prefix_len)]
+                for i in range(0, max(len(raw_line), 1), limit - prefix_len)
+            ]
+            for piece in pieces:
+                add_len = len(piece) + (1 if cur_lines else 0)
+                if cur_lines and cur_len + add_len > limit:
+                    chunks.append(f"{title}\n" + "\n".join(cur_lines))
+                    cur_lines = []
+                    cur_len = prefix_len
+                cur_lines.append(piece)
+                cur_len += len(piece) + (1 if len(cur_lines) > 1 else 0)
+        if cur_lines or not chunks:
+            text = f"{title}\n" + "\n".join(cur_lines)
+            if text.strip():
+                chunks.append(text)
+        for chunk in chunks:
+            resp = await self.http.post(
+                url=url, data={"chat_id": chat_id, "text": chunk}
+            )
+            data, raw_text = await self._read_response(resp, "telegram")
+            if data is not None and data.get("ok") is False:
+                raise ValueError(f"telegram error: {data.get('description', raw_text)}")
 
     async def ftqq(
         self, status_id: int, push_message: str | None, cfg: dict[str, Any]
@@ -205,7 +229,7 @@ class PushHandler:
             "date": "",
             "type": "",
         }
-        log.debug(f"PushMe 请求数据: {data}")
+        log.debug("PushMe 请求数据: push_key='***' (payload redacted)")
         url = cfg.get("url") or PUSH_PUSHME_URL
         response = await self.http.post(url=url, data=data)
         log.debug(f"PushMe 响应状态码: {response.status}")
@@ -321,7 +345,8 @@ class PushHandler:
 
         _, _, full_text = self._build_push_payload(status_id, push_message)
         token_resp = await self.http.post(
-            url=f"{PUSH_WECOM_TOKEN_URL}?corpid={corpid}&corpsecret={secret}",
+            url=PUSH_WECOM_TOKEN_URL,
+            params={"corpid": str(corpid), "corpsecret": str(secret)},
             data="",
         )
         token_data, raw_tok = await self._read_response(token_resp, "wecom")
@@ -338,7 +363,8 @@ class PushHandler:
             "safe": 0,
         }
         send_resp = await self.http.post(
-            f"{PUSH_WECOM_SEND_URL}?access_token={push_token}",
+            PUSH_WECOM_SEND_URL,
+            params={"access_token": str(push_token)},
             json=push_data,
         )
         send_data, raw_send = await self._read_response(send_resp, "wecom")
@@ -750,8 +776,21 @@ class PushHandler:
                 if not started:
                     log.info(t("push.execution_start"))
                     started = True
+                merged_msg = _format_bucket_message(items)
+                if len(merged_msg) > 3800 and len(items) > 1:
+                    # Fall back to per-account messages to stay within provider limits.
+                    for item in items:
+                        if error_only and item.status == StatusCode.SUCCESS:
+                            continue
+                        if not await self.send_to_target(
+                            target_name,
+                            item.status,
+                            f"【{item.name}】\n{item.message}",
+                        ):
+                            all_ok = False
+                    continue
                 if not await self.send_to_target(
-                    target_name, target_status, _format_bucket_message(items)
+                    target_name, target_status, merged_msg
                 ):
                     all_ok = False
             return 0 if all_ok else 1
@@ -803,6 +842,50 @@ class PushHandler:
             if not await self.send_to_target(target_name, status, push_message):
                 all_ok = False
         return 0 if all_ok else 1
+
+
+async def send_telegram_photo(png_bytes: bytes, caption: str = "") -> bool:
+    """Send a PNG photo to configured Telegram targets (used for remote QR login)."""
+    handler = PushHandler()
+    targets_cfg = handler.get_targets()
+    if not targets_cfg:
+        return False
+    sent = False
+    import aiohttp
+
+    async with aiohttp.ClientSession(trust_env=True) as session:
+        for name, cfg in targets_cfg.items():
+            if not isinstance(cfg, dict) or cfg.get("type") != "telegram":
+                continue
+            raw_api = str(cfg.get("api_url") or "api.telegram.org").strip().rstrip("/")
+            if not raw_api.startswith(("http://", "https://")):
+                raw_api = f"https://{raw_api}"
+            bot_token = cfg.get("bot_token", "")
+            chat_id = str(cfg.get("chat_id", ""))
+            form = aiohttp.FormData()
+            form.add_field("chat_id", chat_id)
+            if caption:
+                form.add_field("caption", caption[:1000])
+            form.add_field(
+                "photo", png_bytes, filename="qr.png", content_type="image/png"
+            )
+            try:
+                async with session.post(
+                    f"{raw_api}/bot{bot_token}/sendPhoto",
+                    data=form,
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
+                    data = await resp.json(content_type=None)
+                    if resp.status == 200 and isinstance(data, dict) and data.get("ok"):
+                        log.info(t("push.qr_photo_sent", target=name))
+                        sent = True
+                    else:
+                        log.warning(
+                            f"Telegram 发送二维码图片失败({name}): {resp.status}"
+                        )
+            except Exception as e:
+                log.warning(f"Telegram 发送二维码图片异常({name}): {e}")
+    return sent
 
 
 async def async_push(

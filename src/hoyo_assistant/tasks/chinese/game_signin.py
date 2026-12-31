@@ -1,27 +1,22 @@
 import asyncio
+import json
 import random
 from typing import Any, cast
 
-from ...core import CookieError, account, http, log, login, setting, t, tools
+from ...core import CookieError, account, geetest, http, log, login, setting, t, tools
 from ...core.constants import (
     ACT_ID_CN_GENSHIN,
     ACT_ID_CN_HONKAI2,
     ACT_ID_CN_HONKAI3RD,
     ACT_ID_CN_HONKAI_SR,
+    ACT_ID_CN_PLANET,
     ACT_ID_CN_TEARS_OF_THEMIS,
     ACT_ID_CN_ZZZ,
-    API_CN_GAME_CHECKIN_REWARDS,
-    API_CN_GAME_IS_SIGN,
-    API_CN_GAME_SIGN,
-    API_ZZZ_GAME_CHECKIN_REWARDS,
-    API_ZZZ_GAME_IS_SIGN,
-    API_ZZZ_GAME_SIGN,
     CN_GAME_LANG,
-    DELAY_CAPTCHA_RETRY_RANGE,
-    DELAY_RATE_LIMIT_SECONDS,
     DELAY_REWARD_RETRY_SECONDS,
     DELAY_SIGN_RANGE,
     MIHOYOBBS_ACCEPT_LANGUAGE,
+    MIHOYOBBS_CLIENT_TYPE,
     MIHOYOBBS_CLIENT_TYPE_WEB,
     MIHOYOBBS_VERSION,
     MIHOYOBBS_X_REQUESTED_WITH,
@@ -31,10 +26,17 @@ from ...core.constants import (
     REF_BH3_SIGN,
     REF_GENSHIN_SIGN,
     REF_NXX_SIGN,
-    RETRY_TIMES,
     RetCode,
 )
 from ...core.models import TaskReport
+
+
+def is_captcha_solver_enabled() -> bool:
+    """Return True when interactive browser Geetest is enabled and running on a TTY."""
+    cfg = setting.config.get("captcha_solver") or {}
+    if isinstance(cfg, dict):
+        return str(cfg.get("mode", "skip")).lower() == "browser"
+    return str(cfg).lower() == "browser"
 
 
 class GameCheckin:
@@ -51,9 +53,12 @@ class GameCheckin:
         self.game_name = game_name
         self.act_id = act_id
         self.player_name = player_name
-        self.rewards_api = API_CN_GAME_CHECKIN_REWARDS
-        self.is_sign_api = API_CN_GAME_IS_SIGN
-        self.sign_api = API_CN_GAME_SIGN
+        self._luna_host = self.game_id.split("_")[0]
+        self.rewards_api = f"https://api-takumi.mihoyo.com/event/luna/{self._luna_host}/home?lang={CN_GAME_LANG}"
+        self.is_sign_api = f"https://api-takumi.mihoyo.com/event/luna/{self._luna_host}/info?lang={CN_GAME_LANG}"
+        self.sign_api = (
+            f"https://api-takumi.mihoyo.com/event/luna/{self._luna_host}/sign"
+        )
         self.headers: dict[str, str] = {}
         self.profiles: list[Any] = []
         self.checkin_rewards: list[Any] = []
@@ -70,7 +75,7 @@ class GameCheckin:
     def set_headers(self) -> None:
         cn_cfg = setting.get_account()
         raw_cookie = str(cn_cfg.get("cookie", ""))
-        web_cookie = login.get_web_cookie()
+        web_cookie = login.get_cookie_token_v2_cookie()
         device_cfg = cn_cfg.get("device") or {}
         device_id = device_cfg.get("id") or (
             tools.get_device_id(raw_cookie) if raw_cookie else ""
@@ -150,36 +155,54 @@ class GameCheckin:
             raise CookieError(t("account.cookie_invalid"))
         return data["data"]
 
-    async def check_in(self, profile: list[Any]) -> Any:
+    async def check_in(
+        self, profile: list[Any], *, challenge: str | None = None
+    ) -> Any:
+        payload_obj = {
+            "act_id": self.act_id,
+            "region": profile[2],
+            "uid": profile[1],
+        }
+        body_str = json.dumps(payload_obj, separators=(",", ":"))
         header = self.headers.copy()
-        retries = RETRY_TIMES
-        result = None
-        for i in range(1, retries + 1):
-            if i > 1:
-                log.info(t("games.cn.captcha", retry=i, max=retries))
-            header["DS"] = tools.get_ds(web=True)
-            result = await http.post(
-                url=self.sign_api,
-                headers=header,
-                json={"act_id": self.act_id, "region": profile[2], "uid": profile[1]},
-            )
-            if result.status == 429:
-                await asyncio.sleep(DELAY_RATE_LIMIT_SECONDS)
-                log.warning(t("games.cn.rate_limit"))
-                continue
-            data = await result.json()
-            payload = data.get("data") if isinstance(data, dict) else None
-            if (
-                isinstance(data, dict)
-                and data.get("retcode") == RetCode.OK
-                and isinstance(payload, dict)
-                and payload.get("success") == 1
-                and i < retries
-            ):
-                await asyncio.sleep(random.randint(*DELAY_CAPTCHA_RETRY_RANGE))
-            else:
-                break
+        header["Content-Type"] = "application/json"
+        header["Origin"] = ORIGIN_MIHOYO_ACT
+        header["Referer"] = "https://act.mihoyo.com"
+        header["DS"] = tools.get_ds2("", body_str)
+        header["x-rpc-client_type"] = MIHOYOBBS_CLIENT_TYPE
+        if challenge:
+            header["x-rpc-challenge"] = challenge
+        result = await http.post(
+            self.sign_api, headers=header, data=body_str.encode("utf-8")
+        )
+        if result.status == 429:
+            log.warning(t("games.cn.rate_limit"))
         return result
+
+    def _is_captcha_resp(self, data: dict[str, Any]) -> bool:
+        retcode = data.get("retcode")
+        raw_p = data.get("data")
+        payload: dict[str, Any] = raw_p if isinstance(raw_p, dict) else {}
+        return retcode == RetCode.CAPTCHA_TRIGGERED or (
+            retcode == RetCode.OK and bool(payload.get("success"))
+        )
+
+    async def _resolve_challenge(
+        self, profile: list[Any], data: dict[str, Any]
+    ) -> str | None:
+        """Attempt interactive Geetest (if enabled & TTY) for a captcha-blocked response."""
+        if not is_captcha_solver_enabled():
+            return None
+        raw_p = data.get("data")
+        payload: dict[str, Any] = raw_p if isinstance(raw_p, dict) else {}
+        gt = str(payload.get("gt") or "")
+        ch = str(payload.get("challenge") or "")
+        if gt and ch and payload.get("is_risk"):
+            return await geetest.solve_inline_luna_challenge(gt, ch)
+        timeout = float(
+            (setting.config.get("captcha_solver") or {}).get("timeout", 180)
+        )
+        return await geetest.solve_challenge(timeout=timeout)
 
     async def sign_account(self) -> TaskReport:
         return_data = f"{self.game_name}: "
@@ -195,118 +218,163 @@ class GameCheckin:
             if profile[1] in black_list:
                 log.info(t("games.cn.blacklisted", uid=profile[1]))
                 continue
-            log.info(t("games.cn.checkin_start", name=profile[0]))
+            log.info(t("games.cn.checkin_start", game=self.game_name, uid=profile[1]))
             await asyncio.sleep(random.randint(*DELAY_SIGN_RANGE))
             is_data = await self.is_sign(region=profile[2], uid=profile[1])
             if not isinstance(is_data, dict):
                 log.warning(t("games.cn.getting_info_fail"))
-                return_data += t("games.cn.sign_fail_account", uid=profile[0])
+                return_data += t("games.cn.sign_fail_account", uid=profile[1])
                 had_error = True
                 continue
             if is_data.get("first_bind", False):
                 log.warning(
-                    t("games.cn.first_bind", name=self.player_name, uid=profile[0])
+                    t("games.cn.first_bind", game=self.game_name, uid=profile[1])
                 )
                 had_success = True
                 continue
             total_days = int(is_data.get("total_sign_day", 0))
-            if is_data["is_sign"]:
-                signed_days = total_days
+            signed_days = total_days
+            captcha_hit = False
+
+            if is_data.get("is_sign", False):
+                signed_ok = True
                 reward_item = self._format_reward(max(signed_days - 1, 0))
                 log.info(
                     t(
                         "games.cn.checkin_already",
-                        name=self.player_name,
-                        uid=profile[0],
+                        game=self.game_name,
+                        uid=profile[1],
                         reward=reward_item,
                     )
                 )
-                had_success = True
             else:
+                signed_ok = False
                 await asyncio.sleep(random.randint(*DELAY_SIGN_RANGE))
-                req = await self.check_in(profile)
-                if req is None:
-                    log.warning(
-                        t(
-                            "games.cn.checkin_fail",
-                            name=self.player_name,
-                            uid=profile[0],
-                            reason="Unknown",
-                        )
-                    )
-                    return_data += t("games.cn.sign_fail_account", uid=profile[0])
-                    had_error = True
-                    continue
-                if req.status != 429:
+                challenge: str | None = None
+                for _attempt in range(2):
+                    req = await self.check_in(profile, challenge=challenge)
+                    challenge = None
+                    if req is None or req.status == 429:
+                        break
                     data = await req.json()
-                    payload = data.get("data") if isinstance(data, dict) else None
-                    payload_success = (
-                        payload.get("success") if isinstance(payload, dict) else None
-                    )
-                    if data.get("retcode") == RetCode.OK and payload_success == 0:
+                    if not isinstance(data, dict):
+                        break
+                    retcode = data.get("retcode")
+                    raw_p = data.get("data")
+                    p: dict[str, Any] = raw_p if isinstance(raw_p, dict) else {}
+                    if retcode == RetCode.OK and p.get("success") == 0:
+                        signed_ok = True
                         signed_days = total_days + 1
                         reward_item = self._format_reward(max(signed_days - 1, 0))
                         log.info(
                             t(
                                 "games.cn.checkin_success",
-                                name=self.player_name,
-                                uid=profile[0],
+                                game=self.game_name,
+                                uid=profile[1],
                                 reward=reward_item,
                             )
                         )
-                        had_success = True
-                    elif data.get("retcode") == RetCode.ALREADY_SIGNED_IN:
+                        break
+                    if retcode == RetCode.ALREADY_SIGNED_IN:
+                        signed_ok = True
                         signed_days = total_days
                         reward_item = self._format_reward(max(signed_days - 1, 0))
                         log.info(
                             t(
                                 "games.cn.checkin_already",
-                                name=self.player_name,
-                                uid=profile[0],
+                                game=self.game_name,
+                                uid=profile[1],
                                 reward=reward_item,
                             )
                         )
-                        had_success = True
+                        break
+                    if self._is_captcha_resp(data):
+                        captcha_hit = True
+                        ch_token = await self._resolve_challenge(profile, data)
+                        if ch_token:
+                            challenge = ch_token
+                            continue
                     else:
-                        s = t("games.cn.sign_fail_msg")
-                        is_captcha = isinstance(payload, dict) and bool(
-                            payload.get("success")
+                        log.warning(
+                            t(
+                                "games.cn.checkin_fail",
+                                game=self.game_name,
+                                uid=profile[1],
+                                reason=f"{data.get('message', '')}({retcode})",
+                            )
                         )
-                        if is_captcha:
-                            s += (
-                                f"{t('games.cn.captcha_trigger')}\njson info: "
-                                + await req.text()
-                            )
-                            log.warning(s)
-                            return_data += t(
-                                "games.cn.sign_fail_captcha", uid=profile[0]
-                            )
-                            had_captcha = True
-                        else:
-                            log.warning(s)
-                            return_data += t(
-                                "games.cn.sign_fail_account", uid=profile[0]
-                            )
-                            had_error = True
-                        continue
-                else:
-                    return_data += t("games.cn.sign_fail_account", uid=profile[0])
-                    had_error = True
-                    continue
+                        had_error = True
+                    break
 
-            reward_item_final = self._format_reward(max(signed_days - 1, 0))
-            return_data += t(
-                "games.cn.sign_success_msg",
-                uid=profile[0],
-                days=signed_days,
-                reward=reward_item_final,
-            )
+            if signed_ok:
+                reward_item_final = self._format_reward(max(signed_days - 1, 0))
+                return_data += t(
+                    "games.cn.sign_success_msg",
+                    uid=profile[1],
+                    days=signed_days,
+                    reward=reward_item_final,
+                )
+                had_success = True
+            elif captcha_hit:
+                had_captcha = True
+                log.warning(t("games.cn.captcha_trigger"))
+                return_data += t("games.cn.sign_fail_captcha", uid=profile[1])
+            else:
+                return_data += t("games.cn.sign_fail_account", uid=profile[1])
+                had_error = True
+
+        if (setting.get_account() or {}).get("resign"):
+            for profile in self.profiles:
+                try:
+                    done = await self.resign_missed_days(profile)
+                    if done > 0:
+                        return_data += "\n" + t("games.cn.resign_summary", count=done)
+                        had_success = True
+                except Exception as e:
+                    log.debug(f"补签跳过：{e}")
         return TaskReport(
             return_data,
             had_error=had_error,
             had_success=had_success,
             had_captcha=had_captcha,
         )
+
+    async def resign_missed_days(self, profile: tuple[str, str, str]) -> int:
+        """Use available free/monthly resign chances for missed days (best effort)."""
+        base = self.sign_api.rsplit("/", 1)[0]
+        info_url = f"{base}/resign_info?lang={CN_GAME_LANG}"
+        resign_url = f"{base}/resign"
+        body_obj = {"act_id": self.act_id, "region": profile[2], "uid": profile[1]}
+        body_str = json.dumps(body_obj, separators=(",", ":"))
+        headers = self.headers.copy()
+        headers["Content-Type"] = "application/json"
+        headers["Origin"] = ORIGIN_MIHOYO_ACT
+        headers["Referer"] = "https://act.mihoyo.com"
+        headers["x-rpc-client_type"] = MIHOYOBBS_CLIENT_TYPE
+
+        info_resp = await http.get(
+            info_url, params=body_obj, headers=headers, use_cache=False
+        )
+        info_data = await info_resp.json()
+        if not isinstance(info_data, dict) or info_data.get("retcode") != RetCode.OK:
+            return 0
+        info = info_data.get("data") or {}
+        quality_left = int(info.get("quality_cnt") or 0)
+        missed = int(info.get("sign_cnt_missed") or 0)
+        count = min(quality_left, missed)
+        done = 0
+        for _ in range(count):
+            await asyncio.sleep(random.randint(2, 4))
+            h = dict(headers)
+            h["DS"] = tools.get_ds2("", body_str)
+            r = await http.post(resign_url, data=body_str.encode("utf-8"), headers=h)
+            d = await r.json()
+            if isinstance(d, dict) and d.get("retcode") == RetCode.OK:
+                done += 1
+                log.info(t("games.cn.resign_ok", game=self.game_name, uid=profile[1]))
+            else:
+                break
+        return done
 
 
 class Honkai2(GameCheckin):
@@ -320,6 +388,12 @@ class Honkai2(GameCheckin):
         )
 
     def _apply_game_headers(self) -> None:
+        self._luna_host = "bh2"
+        base = "https://api-takumi.mihoyo.com/event/luna/bh2"
+        self.rewards_api = f"{base}/home?lang={CN_GAME_LANG}"
+        self.is_sign_api = f"{base}/info?lang={CN_GAME_LANG}"
+        self.sign_api = f"{base}/sign"
+        self.headers["x-rpc-signgame"] = "bh2"
         self.headers["Referer"] = (
             f"{REF_BH2_SIGN}?bbs_auth_required"
             f"=true&act_id={ACT_ID_CN_HONKAI2}&bbs_presentation_style=fullscreen"
@@ -338,6 +412,10 @@ class Honkai3rd(GameCheckin):
         )
 
     def _apply_game_headers(self) -> None:
+        base = "https://api-takumi.mihoyo.com/event/luna/bh3"
+        self.rewards_api = f"{base}/home?lang={CN_GAME_LANG}"
+        self.is_sign_api = f"{base}/info?lang={CN_GAME_LANG}"
+        self.sign_api = f"{base}/sign"
         self.headers["Referer"] = (
             f"{REF_BH3_SIGN}?bbs_auth_required"
             f"=true&act_id={ACT_ID_CN_HONKAI3RD}&bbs_presentation_style=fullscreen"
@@ -398,13 +476,33 @@ class ZZZ(GameCheckin):
         super().__init__(
             "nap_cn", "zzz", t("games.names.zzz"), ACT_ID_CN_ZZZ, t("games.titles.zzz")
         )
-        self.rewards_api = API_ZZZ_GAME_CHECKIN_REWARDS
-        self.is_sign_api = API_ZZZ_GAME_IS_SIGN
-        self.sign_api = API_ZZZ_GAME_SIGN
+        base = "https://act-nap-api.mihoyo.com/event/luna/zzz"
+        self.rewards_api = f"{base}/home?lang={CN_GAME_LANG}"
+        self.is_sign_api = f"{base}/info?lang={CN_GAME_LANG}"
+        self.sign_api = f"{base}/sign"
 
     def _apply_game_headers(self) -> None:
         self.headers["Origin"] = ORIGIN_MIHOYO_ACT
         self.headers["X-Rpc-Signgame"] = "zzz"
+
+
+class Planet(GameCheckin):
+    def __init__(self) -> None:
+        super().__init__(
+            "hyg_cn",
+            "planet",
+            t("games.names.planet"),
+            ACT_ID_CN_PLANET,
+            t("games.titles.planet"),
+        )
+
+    def _apply_game_headers(self) -> None:
+        self.headers["Origin"] = ORIGIN_MIHOYO_ACT
+        self.headers["X-Rpc-Signgame"] = "hyg"
+        self.headers["Referer"] = (
+            f"{ORIGIN_MIHOYO_ACT}/planet/community/signin/index.html"
+            f"?act_id={ACT_ID_CN_PLANET}"
+        )
 
 
 class CustomCNGameCheckin(GameCheckin):
@@ -426,6 +524,11 @@ class CustomCNGameCheckin(GameCheckin):
             self.rewards_api = f"{api_base}/home?lang={CN_GAME_LANG}"
             self.is_sign_api = f"{api_base}/info?lang={CN_GAME_LANG}"
             self.sign_api = f"{api_base}/sign"
+        else:
+            host = self._luna_host
+            self.rewards_api = f"https://api-takumi.mihoyo.com/event/luna/{host}/home?lang={CN_GAME_LANG}"
+            self.is_sign_api = f"https://api-takumi.mihoyo.com/event/luna/{host}/info?lang={CN_GAME_LANG}"
+            self.sign_api = f"https://api-takumi.mihoyo.com/event/luna/{host}/sign"
 
     def _apply_game_headers(self) -> None:
         if self._origin:
@@ -444,7 +547,6 @@ async def checkin_game(
         await asyncio.sleep(random.randint(*DELAY_SIGN_RANGE))
         if game_print_name == "":
             game_print_name = game_name
-        log.info(t("games.cn.checkin_start", name=game_print_name))
         instance = game_module()
         await instance.init()
         res = await instance.sign_account()
@@ -465,6 +567,7 @@ async def run_task() -> TaskReport:
         ("genshin", Genshin, "games.names.genshin"),
         ("honkai_sr", Honkaisr, "games.names.honkai_sr"),
         ("zzz", ZZZ, "games.names.zzz"),
+        ("planet", Planet, "games.names.planet"),
     ]
     return_data = ""
     had_error = False
@@ -472,7 +575,16 @@ async def run_task() -> TaskReport:
     had_captcha = False
 
     for game_name, game_module, name_key in games:
-        part = await checkin_game(game_name, game_module, t(name_key))
+        try:
+            part = await checkin_game(game_name, game_module, t(name_key))
+        except Exception as e:
+            log.warning(t("games.cn.task_error", error=e))
+            had_error = True
+            part = TaskReport(
+                f"\n\n{t(name_key)}: {t('games.cn.task_error', error=e)}",
+                had_error=True,
+                had_success=False,
+            )
         return_data += part
         if getattr(part, "had_error", False):
             had_error = True
@@ -489,12 +601,19 @@ async def run_task() -> TaskReport:
             and spec.get("game_biz")
             and spec.get("act_id")
         ):
-            await asyncio.sleep(random.randint(*DELAY_SIGN_RANGE))
             display_name = str(spec.get("name") or game_mid)
-            log.info(t("games.cn.checkin_start", name=display_name))
-            instance = CustomCNGameCheckin(game_mid, spec)
-            await instance.init()
-            res = await instance.sign_account()
+            try:
+                await asyncio.sleep(random.randint(*DELAY_SIGN_RANGE))
+                instance = CustomCNGameCheckin(game_mid, spec)
+                await instance.init()
+                res = await instance.sign_account()
+            except Exception as e:
+                log.warning(t("games.cn.task_error", error=e))
+                had_error = True
+                return_data += (
+                    f"\n\n{display_name}: {t('games.cn.task_error', error=e)}"
+                )
+                continue
             return_data += f"\n\n{res}"
             if getattr(res, "had_error", False):
                 had_error = True

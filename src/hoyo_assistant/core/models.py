@@ -43,6 +43,7 @@ class AccountRunResult:
     status: int
     message: str
     push_targets: list[str] | None = None
+    auth_error: bool = False
 
 
 @dataclass

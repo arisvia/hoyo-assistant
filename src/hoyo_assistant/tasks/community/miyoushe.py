@@ -5,7 +5,7 @@ from typing import Any, cast
 
 import aiohttp
 
-from ...core import StokenError, http, log, login, setting, t, tools
+from ...core import StokenError, geetest, http, log, login, setting, t, tools
 from ...core.constants import (
     API_BBS_GAME_LIST,
     API_BBS_SIGN,
@@ -17,7 +17,6 @@ from ...core.constants import (
     MIHOYOBBS_CHANNEL,
     MIHOYOBBS_CLIENT_TYPE,
     MIHOYOBBS_POST_TYPES,
-    MIHOYOBBS_SYS_VERSION,
     MIHOYOBBS_VERIFY_KEY,
     MIHOYOBBS_VERSION,
     MIHOYOBBS_X_REQUESTED_WITH,
@@ -64,7 +63,7 @@ class Mihoyobbs:
         self.today_have_get_coins = 0
         self.have_coins = 0
         cn_cfg = setting.get_account()
-        self.bbs_config = cn_cfg["bbs"]
+        self.bbs_config = cn_cfg.get("bbs") or {"enable": False, "forums": []}
         self._unknown_forum_ids: list[int] = []
         tmp_list: list[dict[str, Any]] = []
         for i in self.bbs_config["forums"]:
@@ -84,7 +83,9 @@ class Mihoyobbs:
             "cookie": login.get_stoken_cookie(),
             "x-rpc-client_type": MIHOYOBBS_CLIENT_TYPE,
             "x-rpc-app_version": MIHOYOBBS_VERSION,
-            "x-rpc-sys_version": MIHOYOBBS_SYS_VERSION,
+            "x-rpc-sys_version": tools.get_sys_version(
+                str(cn_cfg.get("user_agent") or "")
+            ),
             "x-rpc-channel": MIHOYOBBS_CHANNEL,
             "x-rpc-device_id": device_id,
             "x-rpc-device_name": device_cfg.get("name", ""),
@@ -107,7 +108,7 @@ class Mihoyobbs:
             "Accept-Encoding": "gzip, deflate",
             "Accept-Language": MIHOYOBBS_ACCEPT_LANGUAGE,
             "X-Requested-With": MIHOYOBBS_X_REQUESTED_WITH,
-            "Cookie": login.get_web_cookie(),
+            "Cookie": login.get_cookie_token_v2_cookie(),
         }
         if device_cfg.get("fp"):
             self.headers["x-rpc-device_fp"] = device_cfg["fp"]
@@ -117,6 +118,7 @@ class Mihoyobbs:
         self._sign_error = False
         self._sign_captcha = False
         self._sign_captcha_all = False
+        self._sign_circuit_broken = False
         self._tasks_error = False
 
     async def sync_unknown_forums(self) -> None:
@@ -171,12 +173,16 @@ class Mihoyobbs:
         retcode = data.get("retcode", -1) if isinstance(data, dict) else -1
         message = str(data.get("message") or "") if isinstance(data, dict) else ""
         if retcode == RetCode.UNAUTHORIZED or "err" in message.lower():
-            if not update and await login.update_cookie_token():
-                self.task_header["Cookie"] = login.get_web_cookie()
-                return await self.get_tasks_list(True)
+            if not update and retcode == RetCode.UNAUTHORIZED:
+                try:
+                    refreshed = await login.update_cookie_token()
+                except StokenError:
+                    refreshed = False
+                if refreshed:
+                    self.task_header["Cookie"] = login.get_cookie_token_v2_cookie()
+                    return await self.get_tasks_list(True)
             log.error(t("mihoyobbs.get_tasks_fail"))
             if retcode == RetCode.UNAUTHORIZED:
-                await setting.clear_stoken()
                 raise StokenError(t("account.stoken_error"))
             raise RuntimeError(
                 message or f"MiYoUShe task list error (retcode={retcode})"
@@ -217,6 +223,24 @@ class Mihoyobbs:
                 else:
                     log.info(t("mihoyobbs.coins_remain", coins=self.today_get_coins))
 
+    def _solver_enabled(self) -> bool:
+        cfg = setting.config.get("captcha_solver") or {}
+        if isinstance(cfg, dict):
+            return str(cfg.get("mode", "skip")).lower() == "browser"
+        return str(cfg).lower() == "browser"
+
+    async def _post_sign(
+        self, header: dict[str, str], gid: int, challenge: str | None = None
+    ) -> dict[str, Any]:
+        post_data = json.dumps({"gids": gid}).replace(" ", "")
+        req_headers = dict(header)
+        req_headers["DS"] = tools.get_ds2("", post_data)
+        if challenge:
+            req_headers["x-rpc-challenge"] = challenge
+        req = await http.post(url=API_BBS_SIGN, data=post_data, headers=req_headers)
+        data = await req.json()
+        return data if isinstance(data, dict) else {"retcode": -1, "message": ""}
+
     async def signing(self) -> None:
         if self.task_do["sign"]:
             log.info(t("mihoyobbs.task_done"))
@@ -225,52 +249,71 @@ class Mihoyobbs:
         self._sign_error = False
         self._sign_captcha = False
         self._sign_captcha_all = False
+        self._sign_circuit_broken = False
         if not self.bbs_list:
             return
-        captcha_count = 0
-        success_count = 0
+
+        # MiYoUShe's daily community check-in mission is account-global:
+        # a single successful signIn (e.g. gids=2 or primary forum) completes it.
+        primary = self.bbs_list[0]
+        gid = int(primary["id"])
         header = self.headers.copy()
-        for forum in self.bbs_list:
-            forum_failed = False
-            for _retry_count in range(2):
-                post_data = json.dumps({"gids": forum["id"]}).replace(" ", "")
-                header["DS"] = tools.get_ds2("", post_data)
-                req = await http.post(url=API_BBS_SIGN, data=post_data, headers=header)
-                log.debug(await req.text())
-                data = await req.json()
-                message = str(data.get("message") or "")
-                if data["retcode"] == RetCode.CAPTCHA_TRIGGERED:
-                    log.warning(t("mihoyobbs.sign_captcha"))
-                    self._sign_captcha = True
-                    captcha_count += 1
-                    await wait()
-                    forum_failed = False
-                    break
-                elif "err" not in message and data["retcode"] == RetCode.OK:
-                    log.info(
-                        t(
-                            "mihoyobbs.sign_success",
-                            forum=forum["name"],
-                            message=message or "OK",
+        data = await self._post_sign(header, gid)
+        retcode = data.get("retcode", -1)
+        message = str(data.get("message") or "")
+        log.debug(
+            f"社区签到响应: forum={primary['name']} retcode={retcode} message={message}"
+        )
+
+        if retcode == RetCode.OK and "err" not in message.lower():
+            log.info(
+                t(
+                    "mihoyobbs.sign_success",
+                    forum=primary["name"],
+                    message=message or "OK",
+                )
+            )
+            self._sign_done_ok = True
+            return
+
+        if retcode == RetCode.CAPTCHA_TRIGGERED:
+            log.warning(t("mihoyobbs.sign_captcha"))
+            self._sign_captcha = True
+            self._sign_circuit_broken = True
+            if self._solver_enabled():
+                timeout = float(
+                    (setting.config.get("captcha_solver") or {}).get("timeout", 180)
+                )
+                challenge = await geetest.solve_challenge(timeout=timeout)
+                if challenge:
+                    retry_data = await self._post_sign(header, gid, challenge)
+                    r_ret = retry_data.get("retcode", -1)
+                    r_msg = str(retry_data.get("message") or "")
+                    log.debug(f"极验后社区签到响应: retcode={r_ret} message={r_msg}")
+                    if r_ret == RetCode.OK and "err" not in r_msg.lower():
+                        self._sign_captcha = False
+                        self._sign_circuit_broken = False
+                        log.info(
+                            t(
+                                "mihoyobbs.sign_success",
+                                forum=primary["name"],
+                                message=r_msg or "OK",
+                            )
                         )
-                    )
-                    success_count += 1
-                    await wait()
-                    forum_failed = False
-                    break
-                elif data["retcode"] == RetCode.UNAUTHORIZED:
-                    log.error(t("mihoyobbs.sign_cookie_expired"))
-                    await setting.clear_stoken()
-                    raise StokenError(t("account.stoken_error"))
-                else:
-                    log.error(t("mihoyobbs.sign_unknown_error", error=await req.text()))
-                    forum_failed = True
-            if forum_failed:
-                self._sign_error = True
-        self._sign_captcha_all = (
-            success_count == 0
-            and not self._sign_error
-            and captcha_count == len(self.bbs_list)
+                        self._sign_done_ok = True
+                        return
+            return
+
+        if retcode == RetCode.UNAUTHORIZED:
+            log.error(t("mihoyobbs.sign_cookie_expired"))
+            raise StokenError(t("account.stoken_error"))
+
+        self._sign_error = True
+        log.error(
+            t(
+                "mihoyobbs.sign_unknown_error",
+                error=f"retcode={retcode} message={message}",
+            )
         )
 
     async def run_task(self) -> TaskReport:
@@ -285,20 +328,23 @@ class Mihoyobbs:
             log.info(summary)
             return TaskReport(return_data + summary, had_error=False, had_success=True)
 
-        # Without a task list the coin counters stay at 0; check-in still needs one pass.
-        coins_pending = self.today_get_coins != 0 or self._tasks_error
-        i = 0
-        while self.bbs_list and coins_pending and i < 2:
-            if i > 0:
-                await wait()
-            if self.bbs_config["enable"]:
-                await self.signing()
-            if self._sign_captcha_all:
-                break
-            if not await self._safe_get_tasks_list():
-                break
-            coins_pending = self.today_get_coins != 0
-            i += 1
+        self._sign_done_ok = False
+        if not self.bbs_list and (self.bbs_config.get("forums") or []):
+            self._sign_error = True
+
+        if not self._sign_error and self.bbs_config.get("enable", True):
+            await self.signing()
+
+        if self._sign_done_ok:
+            # Refresh coin counters once so reported totals reflect the new sign.
+            await self._safe_get_tasks_list()
+            summary = t(
+                "mihoyobbs.summary_done",
+                got=self.today_have_get_coins,
+                total=self.have_coins,
+            )
+            log.info(summary)
+            return TaskReport(return_data + summary, had_error=False, had_success=True)
 
         if self._tasks_error:
             summary = t("mihoyobbs.summary_degraded")
@@ -310,10 +356,6 @@ class Mihoyobbs:
                 total=self.have_coins,
             )
         log.info(summary)
-        if not self._sign_captcha_all:
-            await wait()
-        # A degraded task list means coin totals are unknown, so report it as a partial
-        # failure instead of claiming success.
         return TaskReport(
             return_data + summary,
             had_error=self._sign_error or self._tasks_error,
