@@ -108,7 +108,7 @@ def setup_logger(
                 encoding="utf-8",
                 enqueue=True,  # Async safe
                 backtrace=True,
-                diagnose=True,
+                diagnose=False,
             )
         except Exception as e:
             # Fallback to console if file logging fails (e.g. permission error)

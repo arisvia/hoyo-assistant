@@ -1,3 +1,4 @@
+import contextlib
 import os
 import sys
 from copy import deepcopy
@@ -178,7 +179,6 @@ def load_config(
     global config, config_path, runtime_overrides, _current_account
 
     _current_account = None
-    _overlay_diffs.clear()
 
     if overrides is not None:
         runtime_overrides = deepcopy(overrides)
@@ -204,6 +204,9 @@ def load_config(
             log.error(t("config.load_fail", path=target_file, error=e))
             raise ValueError(f"Failed to load config file {target_file}: {e}") from e
     else:
+        # Never leave a stale path from a previous file (saving would overwrite
+        # the wrong file); saves are skipped until a valid config file is loaded.
+        config_path = None
         if target_file:
             log.warning(t("config.not_found", path=target_file))
         else:
@@ -215,12 +218,62 @@ def load_config(
         file_model = HoyoConfig.model_validate(file_data)
         file_dump = file_model.model_dump()
 
-        settings: HoyoConfig = HoyoSettings(**file_data) if use_env else file_model
+        target_case_map: dict[str, str] = {}
+        env_input = file_data
+        if use_env:
+            raw_push = file_data.get("push")
+            raw_targets = (
+                raw_push.get("targets") if isinstance(raw_push, dict) else None
+            )
+            if isinstance(raw_targets, dict) and any(
+                isinstance(k, str) and k != k.lower() for k in raw_targets
+            ):
+                env_input = deepcopy(file_data)
+                env_input["push"]["targets"] = {
+                    str(k).lower(): v for k, v in raw_targets.items()
+                }
+                target_case_map = {str(k).lower(): str(k) for k in raw_targets}
+                env_defaults = env_input["push"].get("default")
+                if isinstance(env_defaults, list):
+                    env_input["push"]["default"] = [
+                        str(x).lower() if isinstance(x, str) else x
+                        for x in env_defaults
+                    ]
+                for acct in env_input.get("accounts") or []:
+                    if isinstance(acct, dict) and isinstance(acct.get("push"), list):
+                        acct["push"] = [
+                            str(x).lower() if isinstance(x, str) else x
+                            for x in acct["push"]
+                        ]
+            settings: HoyoConfig = HoyoSettings(**env_input)
+        else:
+            settings = file_model
         new_config = settings.model_dump()
+        if target_case_map:
+            rt_push = new_config.get("push")
+            if isinstance(rt_push, dict):
+                if isinstance(rt_push.get("targets"), dict):
+                    rt_push["targets"] = {
+                        target_case_map.get(k, k): v
+                        for k, v in rt_push["targets"].items()
+                    }
+                if isinstance(rt_push.get("default"), list):
+                    rt_push["default"] = [
+                        target_case_map.get(str(x).lower(), x)
+                        for x in rt_push["default"]
+                    ]
+            for acct in new_config.get("accounts") or []:
+                if isinstance(acct, dict) and isinstance(acct.get("push"), list):
+                    acct["push"] = [
+                        target_case_map.get(str(x).lower(), x) for x in acct["push"]
+                    ]
 
         if runtime_overrides:
             new_config = _deep_merge_dict(new_config, runtime_overrides)
 
+        # Only reset overlay diffs once validation above has succeeded so a failed
+        # reload cannot lose track of env secrets currently held in ``config``.
+        _overlay_diffs.clear()
         _overlay_diffs.extend(_collect_overlay_diffs(file_dump, new_config))
 
         config.clear()
@@ -253,9 +306,10 @@ async def save_config() -> None:
 
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, save_config_sync, None, None)
-        log.info(t("config.saved"))
-    except Exception as e:
-        log.error(t("config.save_fail", error=e))
+    except Exception:
+        # save_config_sync already logged the failure; never log a false "saved".
+        return
+    log.info(t("config.saved"))
 
 
 _ACCOUNT_KEY_ORDER: tuple[str, ...] = (
@@ -349,9 +403,17 @@ def save_config_sync(
         parent_dir = os.path.dirname(target)
         if parent_dir:
             os.makedirs(parent_dir, exist_ok=True)
-        Path(target).write_text(dump_yaml(save_data), encoding="utf-8")
+        tmp_target = f"{target}.tmp.{os.getpid()}"
+        try:
+            Path(tmp_target).write_text(dump_yaml(save_data), encoding="utf-8")
+            os.replace(tmp_target, target)
+        finally:
+            if os.path.exists(tmp_target):
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_target)
     except Exception as e:
         log.error(t("config.save_fail_target", path=target, error=e))
+        raise
 
 
 async def clear_cookie() -> None:

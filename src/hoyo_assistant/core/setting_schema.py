@@ -36,6 +36,7 @@ CNGameId = Literal[
     "honkai3rd",
     "tears_of_themis",
     "honkai2",
+    "planet",
 ]
 OSGameId = Literal[
     "genshin",
@@ -434,6 +435,13 @@ class BBSConfig(StrictConfigModel):
     )
 
 
+class CaptchaSolverConfig(StrictConfigModel):
+    """Captcha handling policy: skip (default) or interactive browser Geetest."""
+
+    mode: Literal["skip", "browser"] = "skip"
+    timeout: int = 180
+
+
 class CloudTokensConfig(StrictConfigModel):
     genshin: str = ""
     zzz: str = ""
@@ -489,6 +497,10 @@ class CNAccountConfig(AccountBase):
     )
     bbs: Annotated[BBSConfig, BeforeValidator(_none_to_empty_dict)] = Field(
         default_factory=BBSConfig
+    )
+    resign: bool = Field(
+        default=False,
+        description="Attempt monthly missed-day sign-in (resign) for CN games when enabled",
     )
     games: Annotated[list[CNGameId], BeforeValidator(_none_to_empty_list)] = Field(
         default_factory=list
@@ -553,6 +565,17 @@ class HoyoConfig(StrictConfigModel):
 
     enable: bool = True
     push: CoercedPush = Field(default_factory=PushConfig)
+    captcha_solver: Annotated[
+        CaptchaSolverConfig, BeforeValidator(_none_to_empty_dict)
+    ] = Field(default_factory=CaptchaSolverConfig)
+    redeem_codes: Annotated[list[str], BeforeValidator(_none_to_empty_list)] = Field(
+        default_factory=list,
+        description="Game redemption codes to redeem on OS accounts or list for CN",
+    )
+    redeem_os: bool = Field(
+        default=False,
+        description="Automatically redeem codes on HoYoverse OS accounts via web API",
+    )
     accounts: Annotated[list[AccountConfig], BeforeValidator(_none_to_empty_list)] = (
         Field(default_factory=list)
     )

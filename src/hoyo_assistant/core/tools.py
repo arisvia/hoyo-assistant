@@ -96,6 +96,22 @@ def get_ds(web: bool) -> str:
     return f"{i},{r},{c}"
 
 
+def get_ds_with_salt(salt: str, query: str = "", body: str = "") -> str:
+    """Compute DS2-style signature with an explicit salt (e.g. K2 or X4)."""
+    i = str(timestamp())
+    r = str(random.randint(100000, 200000))
+    c = md5(f"salt={salt}&t={i}&r={r}&b={body}&q={query}")
+    return f"{i},{r},{c}"
+
+
+def get_ds1_with_salt(salt: str) -> str:
+    """Compute DS1-style signature (6-char random nonce, no body/query) for salt."""
+    i = str(timestamp())
+    r = random_text(6)
+    c = md5(f"salt={salt}&t={i}&r={r}")
+    return f"{i},{r},{c}"
+
+
 def get_ds2(query: str = "", body: str = "") -> str:
     """
     获取米游社的签名字符串，用于访问米游社API时的签名验证。
@@ -249,12 +265,34 @@ def resolve_user_agent(custom: str = "") -> str:
     ua = custom or ""
     if ua == "":
         return DEFAULT_HEADERS["User-Agent"]
-    if "miHoYoBBS" in ua:
-        i = ua.index("miHoYoBBS")
-        if i > 0 and ua[i - 1] == " ":
-            i -= 1
-        return f"{ua[:i]} miHoYoBBS/{MIHOYOBBS_VERSION}"
-    return f"{ua} miHoYoBBS/{MIHOYOBBS_VERSION}"
+    cleaned = re.sub(r"\s*miHoYoBBS/[\d.]+", "", ua).strip()
+    return f"{cleaned} miHoYoBBS/{MIHOYOBBS_VERSION}".strip()
+
+
+def get_sys_version(user_agent: str = "") -> str:
+    """Extract Android API level from User-Agent for consistent x-rpc-sys_version.
+
+    Keeps the App header (`x-rpc-sys_version`) consistent with the device UA
+    (Android 15 -> API 35, Android 12 -> API 31) instead of a hardcoded 12.
+    """
+    m = re.search(r"Android\s+(\d+(?:\.\d+)?)", user_agent or "")
+    if not m:
+        return "35"
+    major = int(m.group(1).split(".")[0])
+    api_map = {10: 29, 11: 30, 12: 31, 13: 33, 14: 34, 15: 35, 16: 36}
+    return str(api_map.get(major, 35 if major >= 15 else 29))
+
+
+def redact_sensitive(text: str) -> str:
+    """Redact credential-bearing URL query params and token assignments from text."""
+    cleaned = re.sub(r"(https?://[^\s?]+)\?[^\s'\"]+", r"\1?<redacted>", str(text))
+    cleaned = re.sub(
+        r"\b(stoken|cookie_token(?:_v2)?|ltoken(?:_v2)?|bot_token|access_token)=[^\s;&'\"]+",
+        r"\1=***",
+        cleaned,
+    )
+    cleaned = re.sub(r"(/bot)[^/\s]+(/.*)?", r"\1***\2", cleaned)
+    return cleaned
 
 
 def get_useragent(useragent: str) -> str:

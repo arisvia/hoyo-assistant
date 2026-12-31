@@ -52,7 +52,7 @@ async def get_account_list(
 
     if data["retcode"] != RetCode.OK:
         log.warning(t("account.list_fail", name=game_name))
-        return []
+        raise CookieError(t("account.list_fail", name=game_name))
 
     account_list: list[tuple[str, str, str]] = []
     for i in (data.get("data") or {}).get("list") or []:

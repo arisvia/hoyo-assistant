@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from contextlib import suppress
 from typing import Any
 
@@ -25,6 +26,12 @@ from .constants import (
 )
 
 
+def _redact_url(url: str) -> str:
+    """Strip query strings and sensitive path segments (tokens/sendkeys) from URLs."""
+    base = url.split("?", 1)[0].split("#", 1)[0]
+    return re.sub(r"(/bot)[^/]+(/.*)?$", r"\1***\2", base)
+
+
 def _describe_error(exc: BaseException) -> str:
     """Render an exception for logs, keeping the type when ``str(exc)`` is empty.
 
@@ -33,6 +40,8 @@ def _describe_error(exc: BaseException) -> str:
     with no way to tell a timeout from anything else.
     """
     detail = str(exc).strip()
+    # Redact query strings so credentials (e.g. stoken=...) never reach logs/push.
+    detail = re.sub(r"(https?://[^\s?]+)\?[^\s'\"]+", r"\1?<redacted>", detail)
     name = type(exc).__name__
     return f"{name}: {detail}" if detail else name
 
@@ -129,10 +138,40 @@ class HttpClient:
         """异步上下文管理器出口"""
         await self.close()
 
+    async def _discard_session(self) -> None:
+        """Close or abort an existing unusable session before dropping references."""
+        old = self.session
+        old_loop = self._session_loop
+        self.session = None
+        self._session_loop = None
+        if old is None or old.closed:
+            return
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        if current_loop is not None and current_loop is old_loop:
+            await old.close()
+            return
+        # Loop changed and is no longer running (e.g. asyncio.run completed):
+        # release connector transport handles synchronously to avoid leaks.
+        connector = old.connector
+        if connector is not None:
+            for conns in list(connector._conns.values()):
+                for entry in conns:
+                    proto = entry[0] if isinstance(entry, tuple) else entry
+                    close_fn = getattr(proto, "close", None)
+                    if callable(close_fn):
+                        # Transport close may touch its (now closed) loop; suppress.
+                        with suppress(Exception):
+                            close_fn()
+            connector._conns.clear()
+
     async def initialize(self) -> None:
         """初始化会话和连接池"""
         if self._is_session_usable():
             return
+        await self._discard_session()
 
         resolver = None
         try:
@@ -164,10 +203,9 @@ class HttpClient:
     async def close(self) -> None:
         """关闭会话"""
         if self.session:
-            if not self.session.closed and self._is_session_usable():
+            if self._is_session_usable():
                 await self.session.close()
-            self.session = None
-            self._session_loop = None
+            await self._discard_session()
             log.debug(t("system.client_close"))
 
         rate = self.cache_hits / max(self.request_count, 1) * 100
@@ -203,6 +241,13 @@ class HttpClient:
             # Defensive: if initialization failed unexpectedly, return None
             return None
 
+        # When caller passes an explicit Cookie header, do not let cookies
+        # accumulated via Set-Cookie on other domains merge into the request
+        # (duplicate ltoken_v2 / cookie_token_v2 triggers server -500001 errors).
+        req_headers = kwargs.get("headers") or {}
+        if any(str(k).lower() == "cookie" for k in req_headers):
+            self.clear_cookies()
+
         try:
             async for attempt in AsyncRetrying(
                 retry=retry_if_exception_type(
@@ -235,9 +280,20 @@ class HttpClient:
                             reset_time = response.headers.get("X-RateLimit-Reset")
                             log.warning(t("system.rate_limit", reset_time=reset_time))
                             if attempt.retry_state.attempt_number < RETRY_TIMES:
+                                with suppress(ValueError):
+                                    reset_s = float(reset_time or "")
+                                    if 0 < reset_s <= 60:
+                                        await asyncio.sleep(reset_s)
                                 # Raise so tenacity backs off and retries transient 429s;
                                 # on the final attempt return the 429 response for caller handling.
                                 raise aiohttp.ClientError("Rate limited")
+                            return response
+
+                        if response.status >= 500:
+                            if attempt.retry_state.attempt_number < RETRY_TIMES:
+                                raise aiohttp.ClientError(
+                                    f"HTTP {response.status} from server"
+                                )
                             return response
 
                         return response
@@ -251,7 +307,9 @@ class HttpClient:
 
         except Exception as e:
             if isinstance(e, aiohttp.ClientError):
-                log.error(t("system.retry_fail", retry=RETRY_TIMES, url=url))
+                log.error(
+                    t("system.retry_fail", retry=RETRY_TIMES, url=_redact_url(url))
+                )
             else:
                 log.error(t("system.request_exception", error=_describe_error(e)))
             raise e
