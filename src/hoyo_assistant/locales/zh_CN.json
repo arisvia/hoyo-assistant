@@ -322,20 +322,14 @@
     "timeout": "人机验证等待超时，本次跳过",
     "verified": "极验验证通过，继续执行签到"
   },
-  "redeem": {
-    "cn_codes_reminder": "国服兑换码提示（请在游戏内「设置 → 兑换码」输入）：{codes}",
-    "section_title": "国际服兑换码：",
-    "ok_list": "成功兑换 [{codes}]",
-    "used_list": "已兑换过 {count} 个",
-    "invalid_list": "已过期/无效 {count} 个",
-    "captcha_skip": "部分触发官网人机验证已跳过",
-    "manual_hint": "{game}（自动兑换需官网账号会话）：{codes}，一键兑换：{url}"
-  },
   "daemon": {
     "started": "定时守护模式已启动（interval={interval}, cron={cron}），Ctrl+C 停止",
     "next_run": "下次执行时间：{time}（约 {seconds} 秒后）",
     "run_start": "开始执行本轮定时签到任务...",
     "run_done": "本轮定时签到结束，状态码={code}：{message}",
     "stopped": "收到停止信号，定时守护已退出"
+  },
+  "redeem": {
+    "new_codes_header": "🎁 发现新游戏兑换码（自动聚合全网已验证有效码）"
   }
 }

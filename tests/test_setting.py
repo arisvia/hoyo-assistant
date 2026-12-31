@@ -99,8 +99,6 @@ class TestReloadConfig:
             "enable",
             "push",
             "captcha_solver",
-            "redeem_codes",
-            "redeem_os",
             "accounts",
         }
         assert clean_setting.config["enable"] is True
@@ -535,8 +533,6 @@ class TestDefaultConfig:
             "enable",
             "push",
             "captcha_solver",
-            "redeem_codes",
-            "redeem_os",
             "accounts",
         }
         for legacy in ("cn", "os", "client", "account", "mihoyobbs", "games"):

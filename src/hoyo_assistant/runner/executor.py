@@ -479,9 +479,6 @@ async def run_account(
         else:
             raise ValueError(f"Unsupported account region: {region!r}")
 
-        redeem_section = await _run_redeem_task(account, region)
-        if redeem_section:
-            message = f"{message}\n\n{redeem_section}"
     finally:
         setting.set_current_account(None)
 
@@ -620,6 +617,7 @@ async def run_accounts(
             except Exception as pe:
                 log.error(t("cli.task.push_failed", error=pe))
             await _send_credential_alerts(results)
+            await _run_new_code_discovery(selected)
 
     summary_message = t(
         "runner.summary",
@@ -660,103 +658,54 @@ async def _send_credential_alerts(results: list[AccountRunResult]) -> None:
             log.debug(f"凭据失效告警推送失败：{e}")
 
 
-async def _run_redeem_task(account: dict[str, Any], region: str) -> str:
-    """Run redemption-code handling (OS web redeem, CN report reminder)."""
-    from ..core import redeem
+async def _run_new_code_discovery(selected: list[Any]) -> None:
+    """Discover newly released game codes from public aggregators and push once.
 
-    manual_codes = redeem.normalize_codes(account.get("redeem_codes"))
-    if not manual_codes:
-        manual_codes = redeem.normalize_codes(setting.config.get("redeem_codes"))
-    redeem_os = bool(account.get("redeem_os", setting.config.get("redeem_os", False)))
-    games = set(account.get("games") or [])
+    No manual code config is needed: codes come from auto-updated public sources
+    (hoyo-codes.seria.moe + hashblen). Only *newly discovered* codes since the last
+    run trigger a notification, deduplicated via ``logs/redeem_state.json``.
+    """
+    from ..core import push as push_mod, redeem
 
-    if region == "cn":
-        if not manual_codes:
-            return ""
-        return t(
-            "redeem.cn_codes_reminder",
-            codes="、".join(manual_codes),
-        )
+    games_played: set[str] = set()
+    for item in selected:
+        acct = item[1]
+        if acct.get("enable", True):
+            games_played.update(str(g) for g in (acct.get("games") or []))
+    if not games_played:
+        return
 
-    if region != "os" or not redeem_os:
-        return ""
+    async with http:
+        fetched = await redeem.fetch_verified_codes()
+    # Only care about games the user actually plays
+    fetched = {k: v for k, v in fetched.items() if k in games_played and v}
+    if not fetched:
+        return
 
-    public_codes: dict[str, list[str]] = {}
-    if setting.config.get("redeem_os_fetch_public", True):
-        public_codes = await redeem.fetch_public_os_codes()
+    state = redeem.load_state()
+    fresh = redeem.find_new_codes(fetched, state)
+    if not fresh:
+        log.debug("未发现新的游戏兑换码")
+        return
 
-    game_labels = {
+    game_names = {
         "genshin": t("games.names.genshin"),
         "honkai_sr": t("games.names.honkai_sr"),
         "zzz": t("games.names.zzz"),
         "planet": t("games.names.planet"),
     }
-    biz_map = {
-        "genshin": "hk4e_global",
-        "honkai_sr": "hkrpg_global",
-        "zzz": "nap_global",
-        "planet": "hyg_global",
-    }
-    lines: list[str] = []
-    cookie = str(account.get("cookie") or "")
-    lang = str(account.get("lang") or "zh-cn")
-    ua = str(account.get("user_agent") or "")
-    official_pages = {
-        "genshin": "https://genshin.hoyoverse.com/gift",
-        "honkai_sr": "https://hsr.hoyoverse.com/gift",
-        "zzz": "https://zenless.hoyoverse.com/redemption",
-        "planet": "https://planet.hoyoverse.com",
-    }
-
-    async with http:
-        for gkey, gname in game_labels.items():
-            if gkey not in games or gkey not in biz_map:
-                continue
-            codes = list(dict.fromkeys(manual_codes + public_codes.get(gkey, [])))[:5]
-            if not codes:
-                continue
-            try:
-                roles = await redeem.get_os_roles_by_cookie(
-                    biz_map[gkey], cookie, ua or "Mozilla/5.0"
-                )
-            except Exception as e:
-                log.debug(f"国际服角色查询跳过 {gkey}: {e}")
-                roles = []
-            if not roles:
-                lines.append(
-                    t(
-                        "redeem.manual_hint",
-                        game=gname,
-                        codes=", ".join(codes[:3]),
-                        url=official_pages.get(gkey, "https://www.hoyoverse.com"),
-                    )
-                )
-                continue
-            _nick, uid, reg = roles[0]
-            res = await redeem.redeem_os_game(gkey, uid, reg, codes, cookie, lang)
-            parts: list[str] = []
-            if res["redeemed"]:
-                parts.append(t("redeem.ok_list", codes=", ".join(res["redeemed"])))
-            if res["already"]:
-                parts.append(t("redeem.used_list", count=len(res["already"])))
-            if res["skipped"]:
-                parts.append(t("redeem.invalid_list", count=len(res["skipped"])))
-            # If all failed with auth (-1071 etc.), give clean one-click link instead of error dump
-            auth_only = res["failed"] and all(
-                "(-1071)" in x or "(-100)" in x for x in res["failed"]
-            )
-            if parts:
-                lines.append(f"{gname}: " + " | ".join(parts))
-            if auth_only or (not parts and res["failed"]):
-                lines.append(
-                    t(
-                        "redeem.manual_hint",
-                        game=gname,
-                        codes=", ".join(codes[:3]),
-                        url=official_pages.get(gkey, "https://www.hoyoverse.com"),
-                    )
-                )
-            if res["captcha"]:
-                lines.append(f"{gname}: " + t("redeem.captcha_skip"))
-
-    return f"{t('redeem.section_title')}\n" + "\n".join(lines) if lines else ""
+    lines: list[str] = [t("redeem.new_codes_header")]
+    for gkey, items in fresh.items():
+        gname = game_names.get(gkey, gkey)
+        lines.append(f"【{gname}】")
+        for entry in items:
+            reward = f"（{entry['rewards']}）" if entry.get("rewards") else ""
+            lines.append(f"  • {entry['code']}{reward}")
+        if gkey in redeem.OFFICIAL_REDEEM_URLS:
+            lines.append(f"  兑换: {redeem.OFFICIAL_REDEEM_URLS[gkey]}")
+    body = "\n".join(lines)
+    log.info(f"发现新游戏兑换码 {sum(len(v) for v in fresh.values())} 个")
+    try:
+        await push_mod.async_push(StatusCode.SUCCESS.value, body)
+    except Exception as e:
+        log.debug(f"新兑换码推送失败（忽略）：{e}")

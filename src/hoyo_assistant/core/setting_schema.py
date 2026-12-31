@@ -568,14 +568,6 @@ class HoyoConfig(StrictConfigModel):
     captcha_solver: Annotated[
         CaptchaSolverConfig, BeforeValidator(_none_to_empty_dict)
     ] = Field(default_factory=CaptchaSolverConfig)
-    redeem_codes: Annotated[list[str], BeforeValidator(_none_to_empty_list)] = Field(
-        default_factory=list,
-        description="Game redemption codes to redeem on OS accounts or list for CN",
-    )
-    redeem_os: bool = Field(
-        default=False,
-        description="Automatically redeem codes on HoYoverse OS accounts via web API",
-    )
     accounts: Annotated[list[AccountConfig], BeforeValidator(_none_to_empty_list)] = (
         Field(default_factory=list)
     )

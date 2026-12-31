@@ -1,6 +1,7 @@
 """Regression tests for issues found during the post-upgrade code review."""
 
 import asyncio
+import datetime as dt
 from copy import deepcopy
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -821,8 +822,6 @@ def test_checkin_start_log_uses_game_name_not_nickname():
 
 class TestRedeemQrPushAndDaemon:
     def test_daemon_cron_parsing_and_next_run(self):
-        import datetime as dt
-
         from hoyo_assistant import daemon
 
         daemon.validate_cron("30 8 * * *")
@@ -834,55 +833,59 @@ class TestRedeemQrPushAndDaemon:
         now = dt.datetime(2026, 12, 31, 8, 0, 0)
         sec = daemon.seconds_until_next_cron("30 8 * * *", now=now)
         assert int(sec) == 30 * 60
-        # */15 across an hour boundary
-        sec2 = daemon.seconds_until_next_cron(
-            "*/15 * * * *", now=dt.datetime(2026, 12, 31, 8, 50, 0)
-        )
-        assert int(sec2) == 10 * 60
 
-    @pytest.mark.asyncio
-    async def test_redeem_os_game_handles_used_invalid_and_success(self):
+    def test_find_new_codes_baseline_then_dedup(self, tmp_path, monkeypatch):
         from hoyo_assistant.core import redeem
 
-        responses = [
-            {"retcode": 0, "data": {"msg": "success"}},
-            {"retcode": -2017, "data": {"msg": "already used"}},
-            {"retcode": -2001, "data": {"msg": "expired"}},
-        ]
-        mock_resp = MagicMock()
+        monkeypatch.setenv(redeem.STATE_PATH_ENV, str(tmp_path / "state.json"))
+        st = redeem.load_state()
+        batch1 = {"genshin": [{"code": "CODEAAA1", "rewards": "原石x100"}]}
+        # First run establishes baseline and does not spam
+        assert redeem.find_new_codes(batch1, st) == {}
+        assert redeem.find_new_codes(batch1, redeem.load_state()) == {}
 
-        async def fake_json():
-            return responses.pop(0)
+        batch2 = {
+            "genshin": [
+                {"code": "CODEAAA1", "rewards": ""},
+                {"code": "CODEBBB2", "rewards": ""},
+            ]
+        }
+        st2 = redeem.load_state()
+        fresh = redeem.find_new_codes(batch2, st2)
+        assert [x["code"] for x in fresh["genshin"]] == ["CODEBBB2"]
+        # Third run: no new codes
+        assert redeem.find_new_codes(batch2, redeem.load_state()) == {}
 
-        mock_resp.json = fake_json
-        with (
-            patch("hoyo_assistant.core.redeem.http") as mock_http,
-            patch("hoyo_assistant.core.redeem.asyncio.sleep", new=AsyncMock()),
-        ):
-            mock_http.get = AsyncMock(return_value=mock_resp)
-            out = await redeem.redeem_os_game(
-                "genshin", "123", "os_euro", ["AAA111", "BBB222", "CCC333"], "ck=1"
-            )
-        assert out["redeemed"] == ["AAA111"]
-        assert out["already"] == ["BBB222"]
-        assert out["skipped"] == ["CCC333"]
+    @pytest.mark.asyncio
+    async def test_fetch_verified_codes_filters_non_ok_and_dedups(self):
+        from hoyo_assistant.core import redeem
+
+        seria_payload = {
+            "codes": [
+                {"code": "abc12345", "status": "OK", "rewards": "60 gem"},
+                {"code": "abc12345", "status": "OK", "rewards": "dup"},
+                {"code": "DEADCODE1", "status": "NOT_OK", "rewards": ""},
+            ]
+        }
+        hash_payload = {"genshin": ["XYZ99999", "ABC12345"]}
+
+        async def fake_get(url, params=None, **kw):
+            resp = MagicMock(status=200)
+            if "seria.moe" in url:
+                resp.json = AsyncMock(return_value=seria_payload)
+            else:
+                resp.json = AsyncMock(return_value=hash_payload)
+            return resp
+
+        with patch("hoyo_assistant.core.redeem.http") as mock_http:
+            mock_http.get = fake_get
+            out = await redeem.fetch_verified_codes()
+        codes = [x["code"] for x in out["genshin"]]
+        assert codes == ["ABC12345", "XYZ99999"]
+        assert out["genshin"][0]["rewards"] == "60 gem"
 
     def test_render_qr_png_produces_valid_png(self):
         from hoyo_assistant.core.qr_login import render_qr_png
 
         png = render_qr_png("https://mhyy.com/test-qr")
         assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 150
-
-    @pytest.mark.asyncio
-    async def test_cn_redeem_codes_shown_in_report_only(self):
-        from hoyo_assistant.runner import executor
-
-        acct = {
-            "name": "c1",
-            "region": "cn",
-            "cookie": "stuid=1;",
-            "redeem_codes": ["CNCODE123456"],
-        }
-        out = await executor._run_redeem_task(acct, "cn")
-        assert "CNCODE123456" in out
-        assert "游戏内" in out

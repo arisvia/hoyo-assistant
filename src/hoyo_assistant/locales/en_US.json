@@ -322,20 +322,14 @@
     "timeout": "Geetest verification timed out, skipping",
     "verified": "Geetest verified, resuming sign-in"
   },
-  "redeem": {
-    "cn_codes_reminder": "CN redeem codes (enter in-game via Settings -> Redeem): {codes}",
-    "section_title": "OS Redeem Codes:",
-    "ok_list": "Redeemed [{codes}]",
-    "used_list": "{count} already used",
-    "invalid_list": "{count} expired/invalid",
-    "captcha_skip": "Some codes hit web captcha, skipped",
-    "manual_hint": "{game} (web session needed for auto-redeem): {codes}, redeem: {url}"
-  },
   "daemon": {
     "started": "Daemon scheduler started (interval={interval}, cron={cron}), Ctrl+C to stop",
     "next_run": "Next run at {time} (in {seconds}s)",
     "run_start": "Starting scheduled check-in round...",
     "run_done": "Scheduled round finished, status={code}: {message}",
     "stopped": "Stop signal received, daemon exited"
+  },
+  "redeem": {
+    "new_codes_header": "🎁 New game codes discovered (auto-aggregated)"
   }
 }
