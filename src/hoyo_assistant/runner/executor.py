@@ -659,34 +659,23 @@ async def _send_credential_alerts(results: list[AccountRunResult]) -> None:
 
 
 async def _run_new_code_discovery(selected: list[Any]) -> None:
-    """Discover newly released game codes from public aggregators and push once.
+    """Discover newly released CN/OS game codes and push once per region.
 
-    No manual code config is needed: codes come from auto-updated public sources
-    (hoyo-codes.seria.moe + hashblen). Only *newly discovered* codes since the last
-    run trigger a notification, deduplicated via ``logs/redeem_state.json``.
+    CN codes and OS codes are strictly separated: CN accounts receive CN-server codes
+    (BetterGI CN + MiyouShe official live API) and OS accounts receive OS-server codes.
+    Local ``logs/redeem_state.json`` deduplicates each scope independently and only
+    pushes codes that are genuinely new since the last run.
     """
     from ..core import push as push_mod, redeem
 
-    games_played: set[str] = set()
+    region_games: dict[str, set[str]] = {"cn": set(), "os": set()}
     for item in selected:
         acct = item[1]
-        if acct.get("enable", True):
-            games_played.update(str(g) for g in (acct.get("games") or []))
-    if not games_played:
-        return
-
-    async with http:
-        fetched = await redeem.fetch_verified_codes()
-    # Only care about games the user actually plays
-    fetched = {k: v for k, v in fetched.items() if k in games_played and v}
-    if not fetched:
-        return
-
-    state = redeem.load_state()
-    fresh = redeem.find_new_codes(fetched, state)
-    if not fresh:
-        log.debug("未发现新的游戏兑换码")
-        return
+        if not acct.get("enable", True):
+            continue
+        reg = str(acct.get("region") or "cn")
+        if reg in region_games:
+            region_games[reg].update(str(g) for g in (acct.get("games") or []))
 
     game_names = {
         "genshin": t("games.names.genshin"),
@@ -694,18 +683,48 @@ async def _run_new_code_discovery(selected: list[Any]) -> None:
         "zzz": t("games.names.zzz"),
         "planet": t("games.names.planet"),
     }
-    lines: list[str] = [t("redeem.new_codes_header")]
-    for gkey, items in fresh.items():
-        gname = game_names.get(gkey, gkey)
-        lines.append(f"【{gname}】")
-        for entry in items:
-            reward = f"（{entry['rewards']}）" if entry.get("rewards") else ""
-            lines.append(f"  • {entry['code']}{reward}")
-        if gkey in redeem.OFFICIAL_REDEEM_URLS:
-            lines.append(f"  兑换: {redeem.OFFICIAL_REDEEM_URLS[gkey]}")
-    body = "\n".join(lines)
-    log.info(f"发现新游戏兑换码 {sum(len(v) for v in fresh.values())} 个")
-    try:
-        await push_mod.async_push(StatusCode.SUCCESS.value, body)
-    except Exception as e:
-        log.debug(f"新兑换码推送失败（忽略）：{e}")
+
+    async with http:
+        for scope, region_tag in (
+            ("cn", t("redeem.cn_tag")),
+            ("os", t("redeem.os_tag")),
+        ):
+            played = region_games[scope]
+            if not played:
+                continue
+            fetched = await (
+                redeem.fetch_cn_codes()
+                if scope == "cn"
+                else redeem.fetch_verified_codes()
+            )
+            fetched = {k: v for k, v in fetched.items() if k in played and v}
+            if not fetched:
+                continue
+
+            state = redeem.load_state()
+            fresh = redeem.find_new_codes(fetched, state, scope=scope)
+            if not fresh:
+                log.debug(t("redeem.no_new_log", region=region_tag))
+                continue
+
+            lines: list[str] = [t("redeem.new_codes_header_region", region=region_tag)]
+            for gkey, items in fresh.items():
+                gname = game_names.get(gkey, gkey)
+                lines.append(f"【{gname}】")
+                for entry in items:
+                    reward = f"（{entry['rewards']}）" if entry.get("rewards") else ""
+                    lines.append(f"  • {entry['code']}{reward}")
+                if gkey in redeem.OFFICIAL_REDEEM_URLS and scope == "os":
+                    lines.append(f"  兑换: {redeem.OFFICIAL_REDEEM_URLS[gkey]}")
+            body = "\n".join(lines)
+            log.info(
+                t(
+                    "redeem.new_found_log",
+                    region=region_tag,
+                    count=sum(len(v) for v in fresh.values()),
+                )
+            )
+            try:
+                await push_mod.async_push(StatusCode.SUCCESS.value, body)
+            except Exception as e:
+                log.debug(f"新兑换码推送失败（忽略）：{e}")

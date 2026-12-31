@@ -330,6 +330,10 @@
     "stopped": "收到停止信号，定时守护已退出"
   },
   "redeem": {
-    "new_codes_header": "🎁 发现新游戏兑换码（自动聚合全网已验证有效码）"
+    "new_codes_header_region": "🎁 发现新游戏兑换码（{region}）",
+    "cn_tag": "国服",
+    "os_tag": "国际服",
+    "no_new_log": "{region}本次无新增兑换码",
+    "new_found_log": "发现{region}新游戏兑换码 {count} 个"
   }
 }

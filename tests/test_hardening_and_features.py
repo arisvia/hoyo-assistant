@@ -841,8 +841,10 @@ class TestRedeemQrPushAndDaemon:
         st = redeem.load_state()
         batch1 = {"genshin": [{"code": "CODEAAA1", "rewards": "原石x100"}]}
         # First run establishes baseline and does not spam
-        assert redeem.find_new_codes(batch1, st) == {}
-        assert redeem.find_new_codes(batch1, redeem.load_state()) == {}
+        assert redeem.find_new_codes(batch1, st, scope="cn") == {}
+        assert redeem.find_new_codes(batch1, redeem.load_state(), scope="cn") == {}
+        # OS scope has its own independent baseline
+        assert redeem.find_new_codes(batch1, redeem.load_state(), scope="os") == {}
 
         batch2 = {
             "genshin": [
@@ -851,10 +853,13 @@ class TestRedeemQrPushAndDaemon:
             ]
         }
         st2 = redeem.load_state()
-        fresh = redeem.find_new_codes(batch2, st2)
+        fresh = redeem.find_new_codes(batch2, st2, scope="cn")
         assert [x["code"] for x in fresh["genshin"]] == ["CODEBBB2"]
-        # Third run: no new codes
-        assert redeem.find_new_codes(batch2, redeem.load_state()) == {}
+        # OS did not share CN's newly seen CODEBBB2, so OS sees CODEBBB2 as new once:
+        os_fresh = redeem.find_new_codes(batch2, redeem.load_state(), scope="os")
+        assert [x["code"] for x in os_fresh["genshin"]] == ["CODEBBB2"]
+        assert redeem.find_new_codes(batch2, redeem.load_state(), scope="os") == {}
+        assert redeem.find_new_codes(batch2, redeem.load_state(), scope="cn") == {}
 
     @pytest.mark.asyncio
     async def test_fetch_verified_codes_filters_non_ok_and_dedups(self):

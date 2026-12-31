@@ -330,6 +330,10 @@
     "stopped": "Stop signal received, daemon exited"
   },
   "redeem": {
-    "new_codes_header": "🎁 New game codes discovered (auto-aggregated)"
+    "new_codes_header_region": "🎁 New game codes discovered ({region})",
+    "cn_tag": "CN Server",
+    "os_tag": "Global Server",
+    "no_new_log": "No new {region} codes",
+    "new_found_log": "Found {count} new {region} game codes"
   }
 }

@@ -68,9 +68,7 @@ def load_state() -> dict[str, Any]:
             raw = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 return {
-                    "seen": dict(raw.get("seen") or {}),
-                    "account_codes": dict(raw.get("account_codes") or {}),
-                    "ts": raw.get("ts", {}),
+                    "scopes": dict(raw.get("scopes") or {}),
                 }
     except Exception as e:
         log.debug(f"读取兑换码状态失败，忽略：{e}")
@@ -96,32 +94,165 @@ def normalize_codes(codes: list[Any] | None) -> list[str]:
     for item in codes or []:
         if not isinstance(item, str):
             continue
-        code = item.strip().upper()
-        if 4 <= len(code) <= 32 and code.isalnum() and code not in seen:
+        code = item.strip()
+        # CN codes may be Chinese phrases; OS codes are usually ASCII uppercase
+        if 3 <= len(code) <= 40 and code not in seen:
             seen.add(code)
             out.append(code)
     return out
 
 
-async def fetch_verified_codes() -> dict[str, list[dict[str, str]]]:
-    """Fetch verified codes from primary + fallback public sources.
+def _is_today_or_future(date_str: str) -> bool:
+    if not date_str:
+        return True
+    import datetime as dt
 
-    Returns ``{game_key: [{"code": ..., "rewards": ...}, ...]}`` deduplicated per game.
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y/%m/%d %H:%M:%S", "%Y/%m/%d"):
+        try:
+            return dt.datetime.strptime(date_str[:19], fmt).date() >= dt.date.today()
+        except ValueError:
+            continue
+    return True
+
+
+async def _get_json(
+    url: str,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    try:
+        r = await http.get(
+            url, params=params, headers=headers, use_cache=False, timeout=12
+        )
+        if r is None or r.status != 200:
+            return None
+        return await r.json()
+    except Exception as e:
+        log.debug(f"拉取兑换码源失败 {url}: {e}")
+        return None
+
+
+CN_OFFICIAL_UIDS: dict[str, str] = {
+    "genshin": "75276539",
+    "honkai_sr": "80823548",
+    "zzz": "152039148",
+}
+CN_LIVE_GIDS: dict[str, int] = {"genshin": 2, "honkai_sr": 6, "zzz": 8}
+
+
+async def fetch_cn_codes() -> dict[str, list[dict[str, str]]]:
+    """Fetch *China server (CN)* valid codes for genshin / honkai_sr / zzz.
+
+    Sources:
+      1. BetterGI public repo (CN-labelled entries with future ``valid`` dates, supports CN phrase codes).
+      2. Official MiyouShe miyolive live-stream code API (current live act_id per game).
     """
+    result: dict[str, list[dict[str, str]]] = {k: [] for k in CN_OFFICIAL_UIDS}
+    seen: dict[str, set[str]] = {k: set() for k in CN_OFFICIAL_UIDS}
+
+    # 1) BetterGI CN feed (originally Genshin CN codes; CN/global separated by title prefix)
+    bgi = await _get_json(
+        "https://cnb.cool/bettergi/genshin-redeem-code/-/git/raw/main/codes.json"
+    )
+    if isinstance(bgi, list):
+        for item in bgi:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "")
+            low_title = title.lower()
+            if any(
+                tag in title or tag in low_title
+                for tag in ("[国际服]", "国际服", "国际", "overseas", "global")
+            ):
+                continue
+            if not _is_today_or_future(str(item.get("valid") or "")):
+                continue
+            reward_raw = str(item.get("content") or "").strip()
+            for code in normalize_codes(item.get("codes")):
+                if code not in seen["genshin"]:
+                    seen["genshin"].add(code)
+                    result["genshin"].append({"code": code, "rewards": reward_raw})
+
+    # 2) Official MiyouShe live stream codes (CN region) for each CN game
+    import re
+    import time
+
+    now_ts = int(time.time())
+    for gkey, gid in CN_LIVE_GIDS.items():
+        uid = CN_OFFICIAL_UIDS[gkey]
+        # Candidate act_ids from home nav and official account feed
+        home = await _get_json(
+            "https://bbs-api.miyoushe.com/apihub/api/home/new",
+            {
+                "gids": gid,
+                "parts": "1,3,4",
+                "device": "pc",
+                "cpu": "x64",
+                "version": "3",
+            },
+        )
+        cand: list[str] = []
+        import json as _json
+
+        for m in re.findall(
+            r"act_id=([a-zA-Z0-9]+)", _json.dumps(home or {}, ensure_ascii=False)
+        ):
+            if m not in cand:
+                cand.append(m)
+        feed = await _get_json(
+            "https://bbs-api.miyoushe.com/painter/api/user_instant/list",
+            {"uid": uid, "offset": 0, "size": 20},
+        )
+        for m in re.findall(
+            r"act_id=([a-zA-Z0-9]+)", _json.dumps(feed or {}, ensure_ascii=False)
+        ):
+            if m not in cand:
+                cand.append(m)
+
+        for act_id in cand[:3]:
+            h = {"x-rpc-act_id": act_id, "x-rpc-client_type": "5"}
+            idx = await _get_json(
+                "https://api-takumi.mihoyo.com/event/miyolive/index", headers=h
+            )
+            if not isinstance(idx, dict) or idx.get("retcode") != 0:
+                continue
+            live = (idx.get("data") or {}).get("live") or {}
+            code_ver = str(live.get("code_ver") or "")
+            if not code_ver or live.get("is_end") is False and not live.get("start"):
+                continue
+            rc = await _get_json(
+                "https://api-takumi-static.mihoyo.com/event/miyolive/refreshCode",
+                {"version": code_ver, "time": now_ts},
+                headers=h,
+            )
+            if not isinstance(rc, dict) or rc.get("retcode") != 0:
+                continue
+            code_list = (rc.get("data") or {}).get("code_list") or []
+            for c in code_list:
+                if not isinstance(c, dict):
+                    continue
+                to_time = int(c.get("to_get_time") or 0)
+                if to_time and now_ts < to_time:
+                    continue  # Not unlocked yet
+                for code in normalize_codes([c.get("code")]):
+                    if code not in seen[gkey]:
+                        seen[gkey].add(code)
+                        clean_reward = (
+                            re.sub(r"<[^>]+>", "", str(c.get("title") or ""))
+                            .replace("\n", " ")
+                            .strip()
+                        )
+                        result[gkey].append({"code": code, "rewards": clean_reward})
+            break  # Only use the newest valid live activity
+
+    return {k: v[:12] for k, v in result.items()}
+
+
+async def fetch_verified_codes() -> dict[str, list[dict[str, str]]]:
+    """Fetch verified *international (OS)* codes from primary + fallback sources."""
     result: dict[str, list[dict[str, str]]] = {k: [] for k in GAME_TO_SERIA_KEY}
     seen_per_game: dict[str, set[str]] = {k: set() for k in GAME_TO_SERIA_KEY}
 
-    async def _get_json(url: str, params: dict[str, Any] | None = None) -> Any:
-        try:
-            r = await http.get(url, params=params, use_cache=False, timeout=12)
-            if r is None or r.status != 200:
-                return None
-            return await r.json()
-        except Exception as e:
-            log.debug(f"拉取兑换码源失败 {url}: {e}")
-            return None
-
-    # 1) Primary: server-verified codes with status=="OK" and reward description
     for game_key, seria_key in GAME_TO_SERIA_KEY.items():
         payload = await _get_json(PRIMARY_CODES_URL, {"game": seria_key})
         items = payload.get("codes") if isinstance(payload, dict) else None
@@ -130,7 +261,7 @@ async def fetch_verified_codes() -> dict[str, list[dict[str, str]]]:
         for entry in items:
             if not isinstance(entry, dict) or entry.get("status") != "OK":
                 continue
-            for code in normalize_codes([entry.get("code")]):
+            for code in normalize_codes([str(entry.get("code") or "").upper()]):
                 if code in seen_per_game[game_key]:
                     continue
                 seen_per_game[game_key].add(code)
@@ -138,7 +269,6 @@ async def fetch_verified_codes() -> dict[str, list[dict[str, str]]]:
                     {"code": code, "rewards": str(entry.get("rewards") or "").strip()}
                 )
 
-    # 2) Fallback: hashblen aggregation fills in any missing codes
     hb = await _get_json(PUBLIC_OS_CODES_URL)
     if isinstance(hb, dict):
         key_alias = {
@@ -148,26 +278,27 @@ async def fetch_verified_codes() -> dict[str, list[dict[str, str]]]:
             "planet": "hyg",
         }
         for game_key, hb_key in key_alias.items():
-            codes = normalize_codes(hb.get(hb_key))
-            for code in codes:
+            for code in normalize_codes(hb.get(hb_key)):
                 if code not in seen_per_game[game_key]:
                     seen_per_game[game_key].add(code)
                     result[game_key].append({"code": code, "rewards": ""})
 
-    # Cap per-game batch to newest 15 so a fresh fallback source can't stall runs
     return {k: v[:15] for k, v in result.items()}
 
 
 def find_new_codes(
-    fetched: dict[str, list[dict[str, str]]], state: dict[str, Any]
+    fetched: dict[str, list[dict[str, str]]],
+    state: dict[str, Any],
+    scope: str,
 ) -> dict[str, list[dict[str, str]]]:
-    """Filter ``fetched`` to codes never seen before, and record them in ``state``.
+    """Filter ``fetched`` to codes never seen before within ``scope`` (``cn`` or ``os``).
 
-    On the very first run (empty ``state['seen']``), establishes a baseline and
-    returns nothing so we don't spam all historical evergreen codes at once.
+    On the very first run of a scope, establishes a baseline without returning codes
+    so the user is not spammed with the full backlog of existing codes.
     """
     now = int(time.time())
-    seen = state.setdefault("seen", {})
+    scope_map = state.setdefault("scopes", {}).setdefault(scope, {})
+    seen = scope_map.setdefault("seen", {})
     is_first_baseline = not seen
     fresh: dict[str, list[dict[str, str]]] = {}
     for game_key, items in fetched.items():
@@ -181,18 +312,6 @@ def find_new_codes(
                 fresh.setdefault(game_key, []).append(entry)
     save_state(state)
     return fresh
-
-
-def is_account_code_done(state: dict[str, Any], account_name: str, code: str) -> bool:
-    done = (state.get("account_codes") or {}).get(account_name) or {}
-    return code in done
-
-
-def mark_account_code_done(
-    state: dict[str, Any], account_name: str, code: str, outcome: str
-) -> None:
-    acc_map = state.setdefault("account_codes", {}).setdefault(account_name, {})
-    acc_map[code] = outcome
 
 
 async def redeem_single_code(
