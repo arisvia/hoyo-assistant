@@ -448,7 +448,12 @@ class TestCliFixes:
 
     def test_cli_print_renders_ansi_qr_and_escapes_brackets(self):
         buf = io.StringIO()
-        test_console = Console(file=buf, force_terminal=True, color_system="truecolor")
+        test_console = Console(
+            file=buf,
+            force_terminal=True,
+            color_system="truecolor",
+            no_color=False,
+        )
         qr_line = qr_login.render_qr_terminal(
             "https://example.com?ticket=1", use_ansi=True
         ).splitlines()[0]
